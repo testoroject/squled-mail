@@ -26,8 +26,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs, quote
 
 import mailcore as mb
+mb.init()
+INBOUND_SECRET = os.environ.get("INBOUND_SECRET", "")
 import ui
-import y360
 
 DOMAIN = os.environ.get("MAIL_DOMAIN", "squled.ru").strip()
 ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",") if a.strip()}
@@ -42,6 +43,7 @@ OPERATOR = {
     "email": os.environ.get("OPERATOR_EMAIL", ""),
     "updated": os.environ.get("PRIVACY_UPDATED", "17.12.2026"),
     "hosting": os.environ.get("OPERATOR_HOSTING", ""),
+    "relay": os.environ.get("OPERATOR_RELAY", ""),
 }
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes())}
@@ -196,6 +198,8 @@ class App(BaseHTTPRequestHandler):
                 return self.static(path[8:])
             if path == "/health":
                 return self.send_html("ok")
+            if path == "/api/inbound" and method == "POST":
+                return self.inbound()
             if path == "/privacy":
                 return self.send_html(ui.privacy_page(OPERATOR, DOMAIN))
             if path == "/login":
@@ -263,7 +267,7 @@ class App(BaseHTTPRequestHandler):
         if s and method == "GET":
             return self.redirect("/")
         if method == "GET":
-            return self.send_html(ui.login_page(domain=DOMAIN, admin_link=bool(ADMIN_PASSWORD)))
+            return self.send_html(ui.login_page(domain=DOMAIN))
         ip = self.client_ip()
         fields, _ = self.read_form()
         email_ = (fields.get("email") or "").strip().lower()
@@ -274,12 +278,13 @@ class App(BaseHTTPRequestHandler):
         if fields.get("consent") != "on":
             return self.send_html(ui.login_page("Нужно согласие на обработку персональных данных.", email_, domain=DOMAIN), 400)
         try:
-            mb.check_login(email_, fields.get("password", ""))
+            u = mb.check_login(email_, fields.get("password", ""))
         except mb.MailError as exc:
             note_fail(ip)
             return self.send_html(ui.login_page(str(exc), email_, domain=DOMAIN), 401)
-        name = email_.split("@")[0]
-        sid = new_session(email_, fields.get("password", ""), name)
+        sid = new_session(u["email"], "", u["displayName"])
+        if u["isAdmin"]:
+            SESSIONS[sid]["is_admin"] = True
         return self.redirect("/", self.cookie(sid, SESSION_HOURS * 3600))
 
     def admin_login(self, method, s):
@@ -382,27 +387,40 @@ class App(BaseHTTPRequestHandler):
                 flash = ("err", "Пароль минимум 10 символов")
             else:
                 try:
-                    y360.create_user(nick, f.get("first", "").strip(), f.get("last", "").strip(), f["password"], f.get("position", "").strip())
-                    self.flash(s, "ok", f"Ящик {nick}@{DOMAIN} создан. Пароль: {f['password']} (передай сотруднику и не храни в чатах)")
+                    mb.create_user(nick, f.get("first", "").strip(), f.get("last", "").strip(), f["password"],
+                                   f.get("position", "").strip(), f.get("is_admin") == "on")
+                    self.flash(s, "ok", f"Ящик {nick}@{DOMAIN} создан. Пароль: {f['password']} (передай сотруднику лично)")
                     return self.redirect("/admin")
-                except y360.ApiError as exc:
+                except mb.MailError as exc:
                     flash = ("err", str(exc))
         elif path == "/admin/toggle" and method == "POST":
-            try:
-                y360.set_enabled(f.get("uid", ""), f.get("on") == "1")
-                self.flash(s, "ok", "Статус обновлён")
-                return self.redirect("/admin")
-            except y360.ApiError as exc:
-                flash = ("err", str(exc))
+            mb.set_enabled(f.get("uid", "0"), f.get("on") == "1")
+            self.flash(s, "ok", "Статус обновлён")
+            return self.redirect("/admin")
+        elif path == "/admin/reset" and method == "POST":
+            pw = gen_password()
+            mb.set_password(f.get("uid", "0"), pw)
+            self.flash(s, "ok", f"Новый пароль для {f.get('login', '')}@{DOMAIN}: {pw} (покажем один раз)")
+            return self.redirect("/admin")
         elif path != "/admin":
             return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
-        users, ok = [], y360.configured()
-        if ok:
-            try:
-                users = y360.list_users()
-            except y360.ApiError as exc:
-                flash = flash or ("err", str(exc))
-        return self.send_html(ui.admin_page(s, users, DOMAIN, ok, flash, gen_password()))
+        stats = {"sent_today": mb.sent_today(), "limit": mb.DAILY_LIMIT, "relay": bool(mb.RELAY_USER), "inbound": bool(INBOUND_SECRET)}
+        return self.send_html(ui.admin_page(s, mb.list_users(), DOMAIN, True, flash, gen_password(), stats))
+
+    def inbound(self):
+        secret = self.headers.get("X-Inbound-Secret", "")
+        if not INBOUND_SECRET or not hmac.compare_digest(secret, INBOUND_SECRET):
+            self.send_response(403); self.end_headers(); return
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 40 * 1024 * 1024:
+            self.send_response(413); self.end_headers(); return
+        raw = self.rfile.read(n)
+        rcpts = [x.strip() for x in (self.headers.get("X-Rcpt-To") or "").split(",") if x.strip()]
+        got = mb.deliver(raw, rcpts)
+        self.send_response(200 if got else 404)
+        self.send_header("Content-Type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"ok" if got else b"no such user")
 
 
 def main():

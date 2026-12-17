@@ -90,9 +90,9 @@ def header(user, admin=False):
 
 def login_page(error="", email="", admin=False, domain="", admin_link=False):
     title = "Вход в админку" if admin else "Вход в почту"
-    sub = "Пароль администратора из настроек сервера" if admin else f"Рабочий адрес на домене {domain}" if domain else "Рабочий адрес Squled Studios"
+    sub = "Пароль администратора из настроек сервера" if admin else f"Логин или адрес на {domain}" if domain else "Рабочий адрес Squled Studios"
     email_field = "" if admin else f"""<label class="inp"><span>Почта</span>
-<input name="email" type="email" autocomplete="username" required value="{e(email)}" placeholder="name@{e(domain or 'squled.ru')}"></label>"""
+<input name="email" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required value="{e(email)}" placeholder="wenry или wenry@{e(domain or 'squled.ru')}"></label>"""
     err = f'<div class="flash err" style="margin:0 0 14px">{e(error)}</div>' if error else ""
     body = f"""<div class="auth">{mark()}
 <div class="corner">{logo(34)}<div style="text-align:left"><div class="disp" style="font-size:14px;font-weight:600">Squled Studios</div><div class="mono dim" style="font-size:10.5px">production</div></div></div>
@@ -102,7 +102,7 @@ def login_page(error="", email="", admin=False, domain="", admin_link=False):
 <label class="inp"><span>Пароль</span><input name="password" type="password" autocomplete="current-password" required placeholder="••••••••••"></label>
 {'' if admin else '<label class="consent"><input type="checkbox" name="consent" required><span>Даю согласие на обработку моих персональных данных в соответствии с <a href="/privacy" target="_blank">Политикой конфиденциальности</a></span></label>'}
 <button class="btn lg">Войти {ic("right", 17, "#fff", 2)}</button></form>
-<div class="hint">{'Нет доступа? Напиши администратору.' if not admin else '<a href="/login">Вход в почту</a>'}{' · <a href="/admin/login">Админка</a>' if admin_link and not admin else ''}</div></div></div>"""
+<div class="hint">{'Нет доступа? Напиши администратору.' if not admin else '<a href="/login">Вход в почту</a>'}</div></div></div>"""
     return page(title, body, "auth-page")
 
 
@@ -205,7 +205,7 @@ def compose_page(user, to="", subject="", body="", flash=None):
     return page("Новое письмо", html_)
 
 
-def admin_page(user, users, domain, configured, flash=None, suggested_pw=""):
+def admin_page(user, users, domain, configured, flash=None, suggested_pw="", stats=None):
     csrf = e(user["csrf"])
     if not configured:
         rows = f'<div class="empty">{ic("key", 32, "#2A2A36", 1.5)}<h3>Админка не подключена к Яндекс 360</h3><div>Добавь Y360_ORG_ID и Y360_TOKEN в .env на сервере (см. README).</div></div>'
@@ -218,9 +218,12 @@ def admin_page(user, users, domain, configured, flash=None, suggested_pw=""):
                       f'<input type="hidden" name="uid" value="{e(u.get("id"))}"><input type="hidden" name="on" value="{0 if on else 1}">'
                       f'<button class="btn {"danger" if on else "ghost"}" style="height:34px;padding:0 14px">{ic("power", 14, "#FF6B6B" if on else "#BBBFCC", 2)}{"Отключить" if on else "Включить"}</button></form>')
             admin_badge = ' <span class="badge y" style="display:inline-grid;margin-left:6px">admin</span>' if u.get("isAdmin") else ""
+            reset = (f'<form method="post" action="/admin/reset" class="inline"><input type="hidden" name="csrf" value="{csrf}">'
+                     f'<input type="hidden" name="uid" value="{e(u.get("id"))}"><input type="hidden" name="login" value="{e(u.get("nickname"))}">'
+                     f'<button class="btn ghost" style="height:34px;padding:0 14px;margin-right:8px">{ic("key", 14, "#BBBFCC", 2)}<span class="hide-m">Новый пароль</span></button></form>')
             trs.append(f"""<tr><td><div style="display:flex;align-items:center;gap:12px">{avatar(name, u.get('email',''))}<div><div style="font-weight:500">{e(name)}{admin_badge}</div>
 <div class="mono muted" style="font-size:12px">{e(u.get('email'))}</div></div></div></td><td class="hide-m t2">{e(u.get('position') or '—')}</td>
-<td><span class="status{'' if on else ' off'}"><i></i>{'активен' if on else 'отключён'}</span></td><td style="text-align:right">{toggle}</td></tr>""")
+<td><span class="status{'' if on else ' off'}"><i></i>{'активен' if on else 'отключён'}</span></td><td style="text-align:right;white-space:nowrap">{reset}{toggle}</td></tr>""")
         rows = (f'<table class="table"><tr><th>Сотрудник</th><th class="hide-m">Должность</th><th>Статус</th><th></th></tr>{"".join(trs)}</table>'
                 if trs else f'<div class="empty"><h3>Пока нет сотрудников</h3></div>')
     form = f"""<form class="card newbox" method="post" action="/admin/create"><input type="hidden" name="csrf" value="{csrf}">
@@ -231,10 +234,11 @@ def admin_page(user, users, domain, configured, flash=None, suggested_pw=""):
 <div class="grid2"><label class="inp"><span>Пароль (покажем один раз)</span><input name="password" required minlength="10" value="{e(suggested_pw)}" autocomplete="new-password"></label>
 <label class="inp"><span>Должность</span><input name="position" placeholder="необязательно"></label></div>
 <div style="display:flex;gap:10px;align-items:center;margin-top:4px"><button class="btn">{ic("plus", 16, "#fff", 2)}Создать ящик</button>
-<span class="dim" style="font-size:12.5px">Сотрудник войдёт на этом сайте с адресом и паролем.</span></div></form>""" if configured else ""
+<label class="consent" style="margin:0 0 0 6px"><input type="checkbox" name="is_admin"><span>Администратор</span></label>
+<span class="dim hide-m" style="font-size:12.5px;margin-left:auto">Вход: логин + пароль на этом сайте.</span></div></form>""" if configured else ""
     body = f"""{header(user, admin=True)}<main class="wrap">{flash_html(flash)}
 <div class="toolbar"><div><div style="font:600 22px/1.2 var(--sans)">Сотрудники и ящики</div><div class="muted" style="font-size:13px;margin-top:4px">Домен {e(domain)}</div></div></div>
-{form}<div class="card">{rows}</div><div style="height:50px"></div></main>"""
+{form}{_stats(stats)}<div class="card">{rows}</div><div style="height:50px"></div></main>"""
     return page("Админка", body)
 
 
@@ -257,17 +261,17 @@ def privacy_page(op, domain):
 <h2>3. Какие данные и зачем</h2>
 <ul>
 <li><b>Учётные данные:</b> рабочий адрес электронной почты, фамилия и имя, должность (если указана администратором). Цель: создание и ведение рабочего ящика, вход в сервис.</li>
-<li><b>Пароль:</b> используется только для входа в почтовый сервер в момент сессии. Он хранится в оперативной памяти сервера до выхода или окончания сессии (не более 12 часов), не пишется на диск и в журналы.</li>
-<li><b>Переписка:</b> письма, вложения, адреса отправителей и получателей. Цель: работа электронной почты. Письма хранятся у почтового провайдера, а не в этом сервисе.</li>
+<li><b>Пароль:</b> хранится только в виде необратимого хеша (PBKDF2-SHA256), сам пароль не хранится и не пишется в журналы.</li>
+<li><b>Переписка:</b> письма, вложения, адреса отправителей и получателей. Цель: работа электронной почты. Письма хранятся на сервере сервиса.</li>
 <li><b>Технические данные:</b> IP-адрес и время запросов. Цель: защита от подбора пароля и обеспечение безопасности. Хранятся в памяти сервера не дольше 10 минут.</li>
 </ul>
 <h2>4. Правовые основания</h2>
 <p>Согласие субъекта (ст. 9 152-ФЗ), исполнение трудового или гражданско-правового договора с {name} (п. 5 ч. 1 ст. 6 152-ФЗ), законные интересы оператора по обеспечению безопасности информационных систем.</p>
 <h2>5. Передача третьим лицам</h2>
 <ul>
-<li><b>ООО «Яндекс»</b> (сервис «Яндекс 360 для бизнеса»): хранение почты и учётных записей сотрудников, серверы в Российской Федерации.</li>
+<li><b>Cloudflare, Inc.</b> (США): приём входящих писем для домена (Email Routing), защищённое соединение и защита от атак. Это трансграничная передача.</li>
+<li><b>Сервис отправки писем</b> {req(op.get("relay",""), "наименование и страна сервиса отправки")}: доставка исходящих писем внешним получателям.</li>
 <li><b>Хостинг сервиса</b>, на котором работает веб-интерфейс: {req(op.get("hosting",""), "наименование хостинга и страна размещения сервера")}.</li>
-<li><b>Сеть доставки Cloudflare, Inc.</b> (США), если включена: защищённое соединение (HTTPS) и защита от атак. Через неё проходит трафик, включая IP-адрес. Это трансграничная передача, сведения о ней указаны в уведомлении в Роскомнадзор.</li>
 </ul>
 <p>Данные не продаются и не используются для рекламы. Иным лицам данные передаются только по требованию закона.</p>
 <h2>6. Cookie</h2>
@@ -281,3 +285,14 @@ def privacy_page(op, domain):
 <h2>10. Изменения</h2>
 <p>Актуальная редакция всегда доступна по адресу <a href="/privacy">{site}/privacy</a>.</p></div>"""
     return page("Политика конфиденциальности", body, "legal-page")
+
+
+def _stats(st):
+    if not st:
+        return ""
+    def pill(ok, on, off):
+        return f'<span class="status{"" if ok else " off"}"><i></i>{on if ok else off}</span>'
+    return (f'<div class="card" style="display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;padding:16px 22px;margin-bottom:14px">'
+            f'<div><div class="dim" style="font-size:12px">Приём писем</div>{pill(st["inbound"], "подключён", "не настроен")}</div>'
+            f'<div><div class="dim" style="font-size:12px">Отправка наружу</div>{pill(st["relay"], "подключена", "не настроена")}</div>'
+            f'<div><div class="dim" style="font-size:12px">Отправлено сегодня</div><b class="mono">{st["sent_today"]} / {st["limit"]}</b></div></div>')

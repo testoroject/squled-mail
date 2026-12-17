@@ -47,12 +47,35 @@ def size_fmt(n):
 
 FONTS = ""
 
+COPY_JS = """<script>
+(function(){
+  var t=document.getElementById('toast'),h;
+  window.sqToast=function(msg){var d=document.querySelector('dialog[open]');(d||document.body).appendChild(t);t.textContent=msg;t.classList.add('on');clearTimeout(h);h=setTimeout(function(){t.classList.remove('on')},1600)};
+  window.sqCopy=function(v,label){
+    function ok(){sqToast((label||'Скопировано')+': '+v)}
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(v).then(ok,fb)}else{fb()}
+    function fb(){var a=document.createElement('textarea');a.value=v;a.style.position='fixed';a.style.opacity='0';document.body.appendChild(a);a.select();
+      try{document.execCommand('copy');ok()}catch(e){sqToast('Не удалось скопировать')}document.body.removeChild(a)}
+  };
+  document.addEventListener('click',function(ev){
+    var el=ev.target.closest('[data-copy]');if(!el)return;
+    ev.preventDefault();ev.stopPropagation();sqCopy(el.getAttribute('data-copy'),el.getAttribute('data-copy-label')||'Скопировано');
+    el.classList.add('done');setTimeout(function(){el.classList.remove('done')},1200);
+  },true);
+})();
+</script>"""
+
+
+def copy_btn(value, label="Скопировано", size=14):
+    return (f'<button type="button" class="cp" data-copy="{e(value)}" data-copy-label="{e(label)}" title="Скопировать">'
+            f'{ic("copy", size, "currentColor", 1.8)}</button>')
+
 
 def page(title, body, cls=""):
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
 <title>{e(title)} · Squled Mail</title><link rel="icon" href="/static/icon.svg">{FONTS}
-<link rel="stylesheet" href="/static/style.css"></head><body class="{cls}">{body}{footer()}</body></html>"""
+<link rel="stylesheet" href="/static/style.css"></head><body class="{cls}">{body}{footer()}<div class="toast" id="toast" role="status" aria-live="polite"></div>{COPY_JS}</body></html>"""
 
 
 def footer():
@@ -64,8 +87,14 @@ def footer():
 def flash_html(flash):
     if not flash:
         return ""
-    kind, text = flash
-    return f'<div class="flash {kind}">{ic("check" if kind == "ok" else "x", 16, "#7C9CFF" if kind == "ok" else "#FF6B6B", 2)}{e(text)}</div>'
+    kind, text = flash[0], flash[1]
+    extra = ""
+    for value, label in (flash[2] if len(flash) > 2 else []):
+        extra += (f'<button type="button" class="secret" data-copy="{e(value)}" data-copy-label="{e(label.capitalize())} скопирован">'
+                  f'<small>{e(label)}</small><b class="mono">{e(value)}</b>{ic("copy", 14, "currentColor", 1.8)}</button>')
+    extra = f'<div class="secrets">{extra}</div>' if extra else ""
+    return (f'<div class="flash {kind}">{ic("check" if kind == "ok" else "x", 16, "#7C9CFF" if kind == "ok" else "#FF6B6B", 2)}'
+            f'<div style="flex:1;min-width:0">{e(text)}{extra}</div></div>')
 
 
 def header(user, admin=False):
@@ -84,7 +113,7 @@ def header(user, admin=False):
               f'<button class="ib" title="Выйти">{ic("logout", 17)}</button></form>')
     return f"""<header class="top"><div class="wrap"><div class="bar">
 <a class="brand" href="/">{logo(36)}<div><b>Squled <span>{'Admin' if admin else 'Mail'}</span></b><small>squled studios</small></div></a>
-<div class="acct"><div class="av me">{e(initials(name))}</div><span>{e(user['email'])}</span></div>
+<button type="button" class="acct" data-copy="{e(user['email'])}" data-copy-label="Адрес скопирован" title="Скопировать адрес"><div class="av me">{e(initials(name))}</div><span>{e(user['email'])}</span>{ic("copy", 14, "currentColor", 1.8)}</button>
 <div class="icons">{right}</div></div></div></header>"""
 
 
@@ -181,7 +210,7 @@ def letter_page(user, key, m, flash=None):
     body_html = f"""{header(user)}<main class="wrap">{flash_html(flash)}
 <div class="toolbar"><a class="btn ghost" href="/f/{key}">{ic("back", 16)}{e(LABELS[key])}</a><div class="spacer"></div><div class="pill">{pill}</div></div>
 <article class="card letter"><h1>{e(m['subject'])}</h1><div class="chips">{label_chip}</div>
-<div class="sender">{avatar(m['from_name'], m['from_addr'])}<div class="who"><b>{e(m['from_name'])}</b><span class="mono">{e(m['from_addr'])}</span>
+<div class="sender">{avatar(m['from_name'], m['from_addr'])}<div class="who"><b>{e(m['from_name'])}</b><button type="button" class="addr-cp mono" data-copy="{e(m['from_addr'])}" data-copy-label="Адрес скопирован" title="Скопировать">{e(m['from_addr'])}{ic("copy", 12, "currentColor", 1.8)}</button>
 <div class="to">кому: {e(to or user['email'])}</div></div><div class="mono muted" style="font-size:12.5px;text-align:right">{e(m['date'])}</div></div>
 {body}{f'<div class="atts">{atts}</div>' if atts else ''}{reply if key not in ("sent", "drafts") else ''}</article><div style="height:50px"></div></main>
 <script>document.addEventListener('keydown',function(ev){{if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'){{var f=document.activeElement&&document.activeElement.form;if(f)f.requestSubmit();}}}});</script>"""
@@ -205,41 +234,181 @@ def compose_page(user, to="", subject="", body="", flash=None):
     return page("Новое письмо", html_)
 
 
-def admin_page(user, users, domain, configured, flash=None, suggested_pw="", stats=None):
+def admin_page(user, users, domain, configured, flash=None, suggested_pw="", stats=None, ustats=None):
     csrf = e(user["csrf"])
-    if not configured:
-        rows = f'<div class="empty">{ic("key", 32, "#2A2A36", 1.5)}<h3>Админка не подключена к Яндекс 360</h3><div>Добавь Y360_ORG_ID и Y360_TOKEN в .env на сервере (см. README).</div></div>'
+    ustats = ustats or {}
+    trs = []
+    for u in users:
+        on = u.get("isEnabled", True)
+        st = ustats.get(u["id"], {})
+        name = u.get("displayName") or u.get("nickname")
+        admin_badge = '<span class="tag y">admin</span>' if u.get("isAdmin") else ""
+        unread = f'<span class="tag b">{st.get("unread")} нов.</span>' if st.get("unread") else ""
+        from mailcore import fmt_ts
+        last = fmt_ts(st.get("last")) if st.get("last") else "—"
+        search = f'{name} {u.get("email")} {u.get("position") or ""}'.lower()
+        trs.append(f"""<tr class="urow{'' if on else ' off'}" data-id="{e(u['id'])}" data-search="{e(search)}" tabindex="0">
+<td><div class="who-cell">{avatar(name, u.get('email',''))}<div style="min-width:0"><div class="nm">{e(name)}{admin_badge}</div>
+<div class="em mono"><span>{e(u.get('email'))}</span>{copy_btn(u.get('email'), 'Адрес скопирован', 13)}</div></div></div></td>
+<td class="hide-m"><div class="cnt"><span title="Входящие">{ic("inbox", 14, "#6B6F80")}{st.get('inbox', 0)}</span><span title="Отправленные">{ic("send", 14, "#6B6F80")}{st.get('sent', 0)}</span>{unread}</div></td>
+<td class="hide-m mono t2" style="font-size:12.5px">{e(last)}</td>
+<td><span class="status{'' if on else ' off'}"><i></i>{'активен' if on else 'отключён'}</span></td>
+<td class="chev">{ic("right", 16, "#5E6273")}</td></tr>""")
+    if trs:
+        rows = (f'<table class="table utable"><thead><tr><th>Сотрудник</th><th class="hide-m">Письма</th><th class="hide-m">Активность</th><th>Статус</th><th></th></tr></thead>'
+                f'<tbody>{"".join(trs)}</tbody></table><div class="empty" id="nofound" hidden><h3>Никого не нашли</h3><div>Попробуй другое имя или адрес</div></div>')
     else:
-        trs = []
-        for u in users:
-            on = u.get("isEnabled", True)
-            name = u.get("displayName") or " ".join(filter(None, [u.get("name", {}).get("first"), u.get("name", {}).get("last")])) or u.get("nickname")
-            toggle = (f'<form method="post" action="/admin/toggle" class="inline"><input type="hidden" name="csrf" value="{csrf}">'
-                      f'<input type="hidden" name="uid" value="{e(u.get("id"))}"><input type="hidden" name="on" value="{0 if on else 1}">'
-                      f'<button class="btn {"danger" if on else "ghost"}" style="height:34px;padding:0 14px">{ic("power", 14, "#FF6B6B" if on else "#BBBFCC", 2)}{"Отключить" if on else "Включить"}</button></form>')
-            admin_badge = ' <span class="badge y" style="display:inline-grid;margin-left:6px">admin</span>' if u.get("isAdmin") else ""
-            reset = (f'<form method="post" action="/admin/reset" class="inline"><input type="hidden" name="csrf" value="{csrf}">'
-                     f'<input type="hidden" name="uid" value="{e(u.get("id"))}"><input type="hidden" name="login" value="{e(u.get("nickname"))}">'
-                     f'<button class="btn ghost" style="height:34px;padding:0 14px;margin-right:8px">{ic("key", 14, "#BBBFCC", 2)}<span class="hide-m">Новый пароль</span></button></form>')
-            trs.append(f"""<tr><td><div style="display:flex;align-items:center;gap:12px">{avatar(name, u.get('email',''))}<div><div style="font-weight:500">{e(name)}{admin_badge}</div>
-<div class="mono muted" style="font-size:12px">{e(u.get('email'))}</div></div></div></td><td class="hide-m t2">{e(u.get('position') or '—')}</td>
-<td><span class="status{'' if on else ' off'}"><i></i>{'активен' if on else 'отключён'}</span></td><td style="text-align:right;white-space:nowrap">{reset}{toggle}</td></tr>""")
-        rows = (f'<table class="table"><tr><th>Сотрудник</th><th class="hide-m">Должность</th><th>Статус</th><th></th></tr>{"".join(trs)}</table>'
-                if trs else f'<div class="empty"><h3>Пока нет сотрудников</h3></div>')
-    form = f"""<form class="card newbox" method="post" action="/admin/create"><input type="hidden" name="csrf" value="{csrf}">
-<h2>Новый ящик</h2><div class="grid2">
-<label class="inp"><span>Имя</span><input name="first" required placeholder="Анна"></label>
+        rows = (f'<div class="empty">{ic("users", 34, "#2A2A36", 1.5)}<h3>Пока нет ни одного ящика</h3>'
+                f'<div>Создай первый, кнопка справа сверху</div></div>')
+    newbox = f"""<dialog class="dlg sm" id="newbox"><form method="post" action="/admin/create" class="newbox">
+<input type="hidden" name="csrf" value="{csrf}">
+<div class="dlg-h"><h2>Новый ящик</h2><button type="button" class="ib sm" data-close title="Закрыть">{ic("x", 16)}</button></div>
+<div class="grid2"><label class="inp"><span>Имя</span><input name="first" required placeholder="Анна"></label>
 <label class="inp"><span>Фамилия</span><input name="last" required placeholder="Морозова"></label></div>
-<label class="inp"><span>Адрес</span><div class="addr"><input name="nickname" required pattern="[a-z0-9._-]+" placeholder="anna" autocomplete="off"><em>@{e(domain)}</em></div></label>
-<div class="grid2"><label class="inp"><span>Пароль (покажем один раз)</span><input name="password" required minlength="10" value="{e(suggested_pw)}" autocomplete="new-password"></label>
-<label class="inp"><span>Должность</span><input name="position" placeholder="необязательно"></label></div>
-<div style="display:flex;gap:10px;align-items:center;margin-top:4px"><button class="btn">{ic("plus", 16, "#fff", 2)}Создать ящик</button>
-<label class="consent" style="margin:0 0 0 6px"><input type="checkbox" name="is_admin"><span>Администратор</span></label>
-<span class="dim hide-m" style="font-size:12.5px;margin-left:auto">Вход: логин + пароль на этом сайте.</span></div></form>""" if configured else ""
-    body = f"""{header(user, admin=True)}<main class="wrap">{flash_html(flash)}
-<div class="toolbar"><div><div style="font:600 22px/1.2 var(--sans)">Сотрудники и ящики</div><div class="muted" style="font-size:13px;margin-top:4px">Домен {e(domain)}</div></div></div>
-{form}{_stats(stats)}<div class="card">{rows}</div><div style="height:50px"></div></main>"""
-    return page("Админка", body)
+<label class="inp"><span>Адрес</span><div class="addr"><input name="nickname" required pattern="[a-z0-9._\\-]+" placeholder="anna" autocomplete="off" autocapitalize="none" spellcheck="false"><em>@{e(domain)}</em></div></label>
+<label class="inp"><span>Пароль</span><div class="addr"><input name="password" id="np" required minlength="10" value="{e(suggested_pw)}" autocomplete="new-password" class="mono">
+<button type="button" class="ib sm ghostless" id="gen" title="Сгенерировать">{ic("dice", 16)}</button><button type="button" class="ib sm ghostless" id="cpnp" title="Скопировать">{ic("copy", 15)}</button></div></label>
+<label class="inp"><span>Должность</span><input name="position" placeholder="необязательно"></label>
+<label class="consent" style="margin:2px 0 16px"><input type="checkbox" name="is_admin"><span>Дать права администратора</span></label>
+<button class="btn lg">{ic("plus", 16, "#fff", 2)}Создать ящик</button></form></dialog>"""
+    box = f"""<dialog class="dlg mbox" id="box"><div class="box-h">
+<div class="who-cell" id="bx-who"></div><div class="spacer"></div><div class="box-act" id="bx-act"></div>
+<button type="button" class="ib sm" data-close title="Закрыть (Esc)">{ic("x", 16)}</button></div>
+<div class="box-b"><section class="pane list-pane"><div class="ftabs" id="bx-tabs"></div>
+<label class="search sm">{ic("search", 14, "#6B6F80")}<input id="bx-q" placeholder="Поиск по письмам ящика"></label>
+<div class="mlist" id="bx-list"></div></section>
+<section class="pane view-pane" id="bx-view"><div class="empty">{ic("mailopen", 34, "#2A2A36", 1.5)}<h3>Выбери письмо</h3><div>Здесь откроется его содержимое</div></div></section></div></dialog>"""
+    body = f"""{header(user, admin=True)}<main class="wrap" data-csrf="{csrf}">{flash_html(flash)}
+<div class="toolbar"><div><div class="h1">Сотрудники <span class="count mono">{len(users)}</span></div>
+<div class="muted" style="font-size:13px;margin-top:4px">Домен {e(domain)} · нажми на сотрудника, чтобы открыть его почту</div></div>
+<div class="spacer"></div><label class="search hide-m">{ic("search", 15, "#6B6F80")}<input id="uq" placeholder="Найти сотрудника"><span class="kbd">/</span></label>
+<button type="button" class="btn" id="open-new">{ic("plus", 16, "#fff", 2)}<span>Новый ящик</span></button></div>
+{_stats(stats)}<div class="card">{rows}</div><div style="height:40px"></div></main>{newbox}{box}<script>{ADMIN_JS}</script>"""
+    return page("Админка", body, "admin-page")
+
+
+def _stats(st):
+    if not st:
+        return ""
+    from mailcore import fmt_ts
+    def cell(title, kind, label, sub):
+        return (f'<div class="stat"><div class="dim">{title}</div><span class="status {kind}"><i></i>{e(label)}</span>'
+                f'<small title="{e(sub)}">{e(sub)}</small></div>')
+    if not st["inbound_secret"]:
+        inb = cell("Приём писем", "off", "не настроен", "нет INBOUND_SECRET в .env")
+    elif st.get("last_inbound"):
+        inb = cell("Приём писем", "", "работает", "последнее письмо " + fmt_ts(st["last_inbound"]))
+    else:
+        inb = cell("Приём писем", "wait", "ждёт первое письмо", "домен подключается, проверим по первому письму")
+    if not st["relay"]:
+        out = cell("Отправка наружу", "off", "не настроена", "нет SMTP_RELAY_* в .env")
+    elif st.get("last_send_error"):
+        out = cell("Отправка наружу", "err", "ошибка", st["last_send_error"][:140])
+    elif st.get("last_send_ok"):
+        out = cell("Отправка наружу", "", "работает", "последняя отправка " + fmt_ts(st["last_send_ok"]))
+    else:
+        out = cell("Отправка наружу", "wait", "настроена", "наружу ещё ничего не отправляли")
+    pct = min(100, round(100 * st["sent_today"] / max(1, st["limit"])))
+    today = (f'<div class="stat"><div class="dim">Отправлено сегодня</div><b class="mono">{st["sent_today"]} <span class="dim">/ {st["limit"]}</span></b>'
+             f'<div class="bar-p"><i style="width:{pct}%"></i></div></div>')
+    return f'<div class="stats">{inb}{out}{today}</div>'
+
+
+ADMIN_JS = r"""
+(function(){
+var main=document.querySelector('main'),CSRF=main.getAttribute('data-csrf');
+function $(s,r){return (r||document).querySelector(s)}
+function el(tag,cls,txt){var x=document.createElement(tag);if(cls)x.className=cls;if(txt!=null)x.textContent=txt;return x}
+var ICON={inbox:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg>',
+ out:'<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V9m0 0 4 4m-4-4-4 4"/><path d="M4 7V5a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v2"/></svg>',
+ clip:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21 11-8.5 8.5a5 5 0 0 1-7-7L14 4a3.5 3.5 0 0 1 5 5l-8.5 8.5a2 2 0 0 1-3-3L15 7"/></svg>',
+ copy:'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2.5"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+ back:'<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>',
+ dl:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11m0 0 4-4m-4 4-4-4M5 20h14"/></svg>'};
+var COLORS=["#8FB0FF","#FFD66B","#C3B1FF","#8FE3C8","#FFB89A","#FF9EC4","#B9BCC8"];
+function av(name,seed){var s=seed||name||'?',n=0;for(var i=0;i<s.length;i++)n+=s.charCodeAt(i);
+ var w=(name||'?').split('@')[0].match(/[A-Za-zА-Яа-яЁё]+/g)||['?'];var d=el('div','av',(w[0][0]+(w[1]?w[1][0]:'')).toUpperCase());d.style.background=COLORS[n%COLORS.length];return d}
+function copyBtn(v,label){var b=el('button','cp');b.type='button';b.title='Скопировать';b.setAttribute('data-copy',v);b.setAttribute('data-copy-label',label||'Скопировано');b.innerHTML=ICON.copy;return b}
+function postForm(action,fields,confirmText){if(confirmText&&!confirm(confirmText))return;var f=el('form');f.method='post';f.action=action;
+ fields.csrf=CSRF;for(var k in fields){var i=el('input');i.type='hidden';i.name=k;i.value=fields[k];f.appendChild(i)}document.body.appendChild(f);f.submit()}
+
+/* dialogs */
+document.querySelectorAll('dialog').forEach(function(d){
+ d.addEventListener('click',function(ev){if(ev.target===d)d.close()});
+ d.querySelectorAll('[data-close]').forEach(function(b){b.onclick=function(){d.close()}});
+});
+var nb=$('#newbox');$('#open-new').onclick=function(){nb.showModal();setTimeout(function(){nb.querySelector('input[name=first]').focus()},30)};
+$('#gen').onclick=function(){var a='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789',p='',r=new Uint32Array(14);crypto.getRandomValues(r);
+ for(var i=0;i<12;i++)p+=a[r[i]%a.length];p+='!#%*+-'[r[12]%6]+(r[13]%10);$('#np').value=p};
+$('#cpnp').onclick=function(){sqCopy($('#np').value,'Пароль скопирован')};
+
+/* user filter */
+var uq=$('#uq');
+if(uq){uq.oninput=function(){var q=uq.value.trim().toLowerCase(),shown=0;
+ document.querySelectorAll('.urow').forEach(function(r){var ok=!q||r.getAttribute('data-search').indexOf(q)>-1;r.hidden=!ok;if(ok)shown++});
+ var nf=$('#nofound');if(nf)nf.hidden=shown>0;}}
+document.addEventListener('keydown',function(ev){if(ev.key==='/'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)&&!document.querySelector('dialog[open]')&&uq){ev.preventDefault();uq.focus()}});
+
+/* mailbox modal */
+var box=$('#box'),state={id:null,f:'all',q:'',p:1,items:[],sel:null},qt;
+var TABS=[['all','Все'],['inbox','Входящие'],['sent','Отправленные'],['drafts','Черновики'],['spam','Спам'],['trash','Корзина']];
+document.querySelectorAll('.urow').forEach(function(r){
+ r.addEventListener('click',function(ev){if(ev.target.closest('[data-copy]'))return;openBox(r.getAttribute('data-id'))});
+ r.addEventListener('keydown',function(ev){if(ev.key==='Enter')openBox(r.getAttribute('data-id'))});
+});
+function openBox(id){state={id:id,f:'all',q:'',p:1,items:[],sel:null};$('#bx-q').value='';box.classList.remove('viewing');
+ $('#bx-view').innerHTML='<div class="empty"><h3>Выбери письмо</h3><div>Здесь откроется его содержимое</div></div>';
+ $('#bx-list').innerHTML='<div class="loading">Загружаю…</div>';box.showModal();load(false)}
+$('#bx-q').oninput=function(){clearTimeout(qt);qt=setTimeout(function(){state.q=$('#bx-q').value.trim();state.p=1;load(false)},250)};
+function load(more){
+ var u='/admin/api/box?id='+encodeURIComponent(state.id)+'&f='+state.f+'&p='+state.p+'&q='+encodeURIComponent(state.q);
+ fetch(u,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){
+  if(d.error){$('#bx-list').innerHTML='';$('#bx-list').appendChild(el('div','loading',d.error));return}
+  renderHead(d.user);renderTabs(d.counts);
+  state.items=more?state.items.concat(d.items):d.items;renderList(d.total,d.page*d.per_page<d.total);
+ }).catch(function(){$('#bx-list').innerHTML='<div class="loading">Не получилось загрузить</div>'});
+}
+function renderHead(u){var w=$('#bx-who');w.innerHTML='';w.appendChild(av(u.displayName,u.email));
+ var t=el('div');t.style.minWidth='0';var n=el('div','nm',u.displayName);if(u.isAdmin){n.appendChild(el('span','tag y','admin'))}if(!u.isEnabled){n.appendChild(el('span','tag','отключён'))}
+ var em=el('div','em mono');em.appendChild(el('span',null,u.email));em.appendChild(copyBtn(u.email,'Адрес скопирован'));t.appendChild(n);t.appendChild(em);w.appendChild(t);
+ var a=$('#bx-act');a.innerHTML='';
+ var rp=el('button','btn ghost sm','Новый пароль');rp.type='button';rp.onclick=function(){postForm('/admin/reset',{uid:u.id,login:u.nickname},'Сгенерировать новый пароль для '+u.email+'? Старый перестанет работать.')};
+ var tg=el('button','btn sm '+(u.isEnabled?'danger':'ghost'),u.isEnabled?'Отключить':'Включить');tg.type='button';
+ tg.onclick=function(){postForm('/admin/toggle',{uid:u.id,on:u.isEnabled?0:1},u.isEnabled?'Отключить ящик '+u.email+'? Сотрудник не сможет войти, письма на адрес перестанут приниматься.':null)};
+ a.appendChild(rp);a.appendChild(tg);
+}
+function renderTabs(c){var t=$('#bx-tabs');t.innerHTML='';TABS.forEach(function(x){if(x[0]!=='all'&&x[0]!==state.f&&!c[x[0]])return;
+ var b=el('button','ft'+(state.f===x[0]?' on':''));b.type='button';b.appendChild(document.createTextNode(x[1]));var n=el('span','n',String(c[x[0]]||0));b.appendChild(n);
+ b.onclick=function(){state.f=x[0];state.p=1;load(false)};t.appendChild(b)})}
+function renderList(total,hasMore){var L=$('#bx-list');L.innerHTML='';
+ if(!state.items.length){L.innerHTML='<div class="empty sm"><h3>'+(state.q?'Ничего не нашлось':'Писем пока нет')+'</h3></div>';return}
+ state.items.forEach(function(m){var r=el('button','mi'+(m.seen?'':' unread')+(state.sel===m.id?' on':''));r.type='button';
+  var dir=el('span','dir '+(m.out?'o':'i'));dir.innerHTML=m.out?ICON.out:ICON.inbox;dir.title=m.folder_label;
+  var mid=el('div','mm');var top=el('div','mt');top.appendChild(el('b',null,m.out?('→ '+(m.to_name||'')):(m.from_name||m.from_addr)));
+  var tm=el('time','mono',m.date);tm.title=m.full_date;top.appendChild(tm);mid.appendChild(top);
+  var s=el('div','ms');s.appendChild(el('span','sj',m.subject));if(m.snippet)s.appendChild(el('span','sn',' — '+m.snippet));mid.appendChild(s);
+  if(state.f==='all'||m.attach){var tags=el('div','mtags');if(state.f==='all')tags.appendChild(el('span','tag',m.folder_label));
+   if(m.attach){var c=el('span','tag');c.innerHTML=ICON.clip;tags.appendChild(c)}mid.appendChild(tags)}
+  r.appendChild(dir);r.appendChild(mid);r.onclick=function(){state.sel=m.id;L.querySelectorAll('.mi.on').forEach(function(x){x.classList.remove('on')});r.classList.add('on');openMsg(m.id)};L.appendChild(r)});
+ if(hasMore){var mo=el('button','btn ghost sm more','Показать ещё');mo.type='button';mo.onclick=function(){state.p++;load(true)};L.appendChild(mo)}
+}
+function openMsg(id){var V=$('#bx-view');V.innerHTML='<div class="loading">Открываю…</div>';box.classList.add('viewing');
+ fetch('/admin/api/msg?id='+id,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(m){V.innerHTML='';
+  if(m.error){V.appendChild(el('div','loading',m.error));return}
+  var bk=el('button','btn ghost sm only-m');bk.type='button';bk.innerHTML=ICON.back+'К списку';bk.onclick=function(){box.classList.remove('viewing')};V.appendChild(bk);
+  V.appendChild(el('h2','vh',m.subject));
+  var ch=el('div','chips');ch.appendChild(el('span','tag b',m.folder_label));if(m.attachments.length)ch.appendChild(el('span','tag y',m.attachments.length+' влож.'));V.appendChild(ch);
+  var sd=el('div','sender');sd.appendChild(av(m.from_name,m.from_addr));var w=el('div','who');w.appendChild(el('b',null,m.from_name));
+  var ad=el('button','addr-cp mono',m.from_addr);ad.type='button';ad.setAttribute('data-copy',m.from_addr);ad.setAttribute('data-copy-label','Адрес скопирован');ad.insertAdjacentHTML('beforeend',ICON.copy);w.appendChild(ad);
+  var to=m.to.concat(m.cc);w.appendChild(el('div','to','кому: '+to.join(', ')));sd.appendChild(w);sd.appendChild(el('div','mono muted dt',m.date));V.appendChild(sd);
+  if(m.html){var f=el('iframe','htmlmail');f.setAttribute('sandbox','');f.setAttribute('referrerpolicy','no-referrer');f.srcdoc=m.html;V.appendChild(f)}
+  else V.appendChild(el('div','body',m.text||''));
+  if(m.attachments.length){var as=el('div','atts');m.attachments.forEach(function(a){var x=el('a','att');x.href='/admin/att/'+m.id+'/'+a.idx;
+   var ext=(a.name.indexOf('.')>-1?a.name.split('.').pop():'FILE').slice(0,4).toUpperCase();x.appendChild(el('div','ext',ext));
+   var nm=el('div','nm',a.name);nm.appendChild(el('small',null,Math.max(1,Math.round(a.size/1024))+' КБ'));x.appendChild(nm);x.insertAdjacentHTML('beforeend',ICON.dl);as.appendChild(x)});V.appendChild(as)}
+ }).catch(function(){V.innerHTML='<div class="loading">Не получилось открыть письмо</div>'})}
+})();
+"""
 
 
 def error_page(user, text):
@@ -263,6 +432,7 @@ def privacy_page(op, domain):
 <li><b>Учётные данные:</b> рабочий адрес электронной почты, фамилия и имя, должность (если указана администратором). Цель: создание и ведение рабочего ящика, вход в сервис.</li>
 <li><b>Пароль:</b> хранится только в виде необратимого хеша (PBKDF2-SHA256), сам пароль не хранится и не пишется в журналы.</li>
 <li><b>Переписка:</b> письма, вложения, адреса отправителей и получателей. Цель: работа электронной почты. Письма хранятся на сервере сервиса.</li>
+<li><b>Доступ администратора:</b> уполномоченный администратор {name} может просматривать переписку рабочих ящиков для обеспечения работы сервиса, информационной безопасности и выполнения требований закона. Ящики выдаются только для рабочей переписки.</li>
 <li><b>Технические данные:</b> IP-адрес и время запросов. Цель: защита от подбора пароля и обеспечение безопасности. Хранятся в памяти сервера не дольше 10 минут.</li>
 </ul>
 <h2>4. Правовые основания</h2>
@@ -287,12 +457,3 @@ def privacy_page(op, domain):
     return page("Политика конфиденциальности", body, "legal-page")
 
 
-def _stats(st):
-    if not st:
-        return ""
-    def pill(ok, on, off):
-        return f'<span class="status{"" if ok else " off"}"><i></i>{on if ok else off}</span>'
-    return (f'<div class="card" style="display:flex;flex-wrap:wrap;gap:10px 28px;align-items:center;padding:16px 22px;margin-bottom:14px">'
-            f'<div><div class="dim" style="font-size:12px">Приём писем</div>{pill(st["inbound"], "подключён", "не настроен")}</div>'
-            f'<div><div class="dim" style="font-size:12px">Отправка наружу</div>{pill(st["relay"], "подключена", "не настроена")}</div>'
-            f'<div><div class="dim" style="font-size:12px">Отправлено сегодня</div><b class="mono">{st["sent_today"]} / {st["limit"]}</b></div></div>')

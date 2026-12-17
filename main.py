@@ -241,7 +241,7 @@ class App(BaseHTTPRequestHandler):
             if path.startswith("/admin"):
                 if not s["is_admin"]:
                     return self.send_html(ui.error_page(s, "Админка доступна только администраторам"), 403)
-                return self.admin(s, path, method, fields)
+                return self.admin(s, path, method, fields, qs)
             return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
         except mb.MailError as exc:
             return self.send_html(ui.error_page(s, str(exc)), 502)
@@ -377,7 +377,47 @@ class App(BaseHTTPRequestHandler):
         self.flash(s, "ok", "Письмо отправлено")
         return self.redirect(back if back.startswith("/m/") else "/f/inbox")
 
-    def admin(self, s, path, method, f):
+    def send_json(self, obj, status=200):
+        data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.security_headers()
+        self.end_headers()
+        self.wfile.write(data)
+
+    def admin_api(self, path, qs):
+        try:
+            if path == "/admin/api/box":
+                u = mb.get_user_by_id(qs.get("id", "0"))
+                p = int(qs.get("p", "1")) if str(qs.get("p", "1")).isdigit() else 1
+                items, total, counts = mb.admin_list(u["id"], qs.get("f", "all"), (qs.get("q") or "").strip()[:200], p, 40)
+                return self.send_json({"user": u, "items": items, "total": total, "counts": counts, "page": p, "per_page": 40})
+            if path == "/admin/api/msg":
+                m, r = mb.admin_message(qs.get("id", "0"))
+                m["folder_label"] = mb.LABELS.get(r["folder"], r["folder"])
+                m["id"] = r["id"]
+                return self.send_json(m)
+        except (mb.MailError, ValueError) as exc:
+            return self.send_json({"error": str(exc)}, 404)
+        return self.send_json({"error": "not found"}, 404)
+
+    def admin(self, s, path, method, f, qs=None):
+        qs = qs or {}
+        if path.startswith("/admin/api/") and method == "GET":
+            return self.admin_api(path, qs)
+        m = re.fullmatch(r"/admin/att/(\d+)/(\d+)", path)
+        if m and method == "GET":
+            name, ctype, data = mb.admin_attachment(m.group(1), m.group(2))
+            safe = re.sub(r'[\r\n"]', "", name) or "file"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(safe)}")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(data)
+            return
         flash = self.pop_flash(s)
         if path == "/admin/create" and method == "POST":
             nick = (f.get("nickname") or "").strip().lower()
@@ -389,7 +429,8 @@ class App(BaseHTTPRequestHandler):
                 try:
                     mb.create_user(nick, f.get("first", "").strip(), f.get("last", "").strip(), f["password"],
                                    f.get("position", "").strip(), f.get("is_admin") == "on")
-                    self.flash(s, "ok", f"Ящик {nick}@{DOMAIN} создан. Пароль: {f['password']} (передай сотруднику лично)")
+                    s["flash"] = ("ok", f"Ящик {nick}@{DOMAIN} создан. Передай пароль сотруднику лично, второй раз не покажем.",
+                                  [(f"{nick}@{DOMAIN}", "адрес"), (f["password"], "пароль")])
                     return self.redirect("/admin")
                 except mb.MailError as exc:
                     flash = ("err", str(exc))
@@ -400,12 +441,17 @@ class App(BaseHTTPRequestHandler):
         elif path == "/admin/reset" and method == "POST":
             pw = gen_password()
             mb.set_password(f.get("uid", "0"), pw)
-            self.flash(s, "ok", f"Новый пароль для {f.get('login', '')}@{DOMAIN}: {pw} (покажем один раз)")
+            s["flash"] = ("ok", f"Новый пароль для {f.get('login', '')}@{DOMAIN}. Покажем один раз.", [(pw, "пароль")])
             return self.redirect("/admin")
         elif path != "/admin":
             return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
-        stats = {"sent_today": mb.sent_today(), "limit": mb.DAILY_LIMIT, "relay": bool(mb.RELAY_USER), "inbound": bool(INBOUND_SECRET)}
-        return self.send_html(ui.admin_page(s, mb.list_users(), DOMAIN, True, flash, gen_password(), stats))
+        err = mb.kv_get("last_send_error", "")
+        err_ts, _, err_txt = err.partition("|")
+        stats = {"sent_today": mb.sent_today(), "limit": mb.DAILY_LIMIT,
+                 "relay": bool(mb.RELAY_USER and mb.RELAY_PASS), "inbound_secret": bool(INBOUND_SECRET),
+                 "last_inbound": mb.kv_get("last_inbound"), "last_send_ok": mb.kv_get("last_send_ok"),
+                 "last_send_error": err_txt if err_ts and float(err_ts) > float(mb.kv_get("last_send_ok") or 0) else ""}
+        return self.send_html(ui.admin_page(s, mb.list_users(), DOMAIN, True, flash, gen_password(), stats, mb.user_stats()))
 
     def inbound(self):
         secret = self.headers.get("X-Inbound-Secret", "")

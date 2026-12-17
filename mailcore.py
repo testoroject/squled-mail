@@ -141,6 +141,7 @@ def _db():
     MSGS.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DATA / "mail.db", timeout=30, isolation_level=None)
     conn.row_factory = sqlite3.Row
+    conn.create_function("ulower", 1, lambda v: (v or "").lower(), deterministic=True)
     conn.execute("PRAGMA journal_mode=WAL")
     return conn
 
@@ -155,7 +156,32 @@ CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, user_id INTEGER NOT 
   seen INTEGER DEFAULT 0, flagged INTEGER DEFAULT 0, attach INTEGER DEFAULT 0, path TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS ix_msg ON messages(user_id, folder, date DESC);
 CREATE TABLE IF NOT EXISTS sendlog(day TEXT PRIMARY KEY, n INTEGER);
+CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 """)
+
+
+def kv_get(k, default=None):
+    with closing(_db()) as c:
+        r = c.execute("SELECT v FROM kv WHERE k=?", (k,)).fetchone()
+        return r["v"] if r else default
+
+
+def kv_set(k, v):
+    with _lock, closing(_db()) as c:
+        c.execute("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (k, str(v)))
+
+
+def fmt_ts(ts):
+    """Когда было событие: 'сегодня 14:05', 'вчера 09:10', '12.12 18:00'."""
+    if not ts:
+        return ""
+    local = datetime.fromtimestamp(float(ts), TZ)
+    now = datetime.now(TZ)
+    if local.date() == now.date():
+        return "сегодня " + local.strftime("%H:%M")
+    if local.date() == (now - timedelta(days=1)).date():
+        return "вчера " + local.strftime("%H:%M")
+    return local.strftime("%d.%m %H:%M")
 
 
 # ---------------------------------------------------------------- пароли
@@ -257,6 +283,10 @@ def _store(user_id, folder, raw, seen=False):
                    _snippet(msg), int(dt.timestamp()), len(raw), int(seen), int(_has_attachments(msg)), rel))
 
 
+_local_delivery = threading.local()
+_local_delivery.flag = False
+
+
 def deliver(raw, rcpts):
     """Входящее письмо из Cloudflare Email Routing. rcpts: адреса из конверта."""
     targets = []
@@ -271,6 +301,8 @@ def deliver(raw, rcpts):
             targets.append(u["id"])
     for uid in dict.fromkeys(targets):
         _store(uid, "inbox", raw)
+    if targets and not getattr(_local_delivery, "flag", False):
+        kv_set("last_inbound", int(time.time()))
     return len(targets)
 
 
@@ -290,7 +322,7 @@ def list_messages(login, password=None, key="inbox", page=1, per_page=25, query=
     where, args = "user_id=? AND folder=?", [uid, key]
     if query:
         like = f"%{query.lower()}%"
-        where += " AND (lower(subject) LIKE ? OR lower(from_name) LIKE ? OR lower(from_addr) LIKE ? OR lower(snippet) LIKE ?)"
+        where += " AND (ulower(subject) LIKE ? OR ulower(from_name) LIKE ? OR ulower(from_addr) LIKE ? OR ulower(snippet) LIKE ?)"
         args += [like] * 4
     with closing(_db()) as c:
         total = c.execute(f"SELECT COUNT(*) FROM messages WHERE {where}", args).fetchone()[0]
@@ -320,10 +352,14 @@ def _load(r):
 
 def get_message(login, password=None, key="inbox", uid=""):
     r = _row(login, uid)
-    msg = _load(r)
     if not r["seen"]:
         with _lock, closing(_db()) as c:
             c.execute("UPDATE messages SET seen=1 WHERE id=?", (r["id"],))
+    return _render(r)
+
+
+def _render(r):
+    msg = _load(r)
     plain, rich = _text_of(msg)
     atts, idx = [], 0
     for part in msg.walk():
@@ -340,7 +376,8 @@ def get_message(login, password=None, key="inbox", uid=""):
             "to": [a for _, a in getaddresses([_dec(msg.get("To", ""))]) if a],
             "cc": [a for _, a in getaddresses([_dec(msg.get("Cc", ""))]) if a],
             "date": dt.astimezone(TZ).strftime("%d.%m.%Y, %H:%M"), "text": plain, "html": rich, "attachments": atts,
-            "message_id": msg.get("Message-ID", ""), "references": msg.get("References", ""), "flagged": bool(r["flagged"])}
+            "message_id": msg.get("Message-ID", ""), "references": msg.get("References", ""), "flagged": bool(r["flagged"]),
+            "folder": r["folder"], "seen": bool(r["seen"]), "size": r["size"]}
 
 
 def get_attachment(login, password=None, key="inbox", uid="", idx=0):
@@ -429,11 +466,92 @@ def send(login, password, display_name, to, cc, subject, body, attachments=(), i
                 s.login(RELAY_USER, RELAY_PASS)
                 s.sendmail(sender, external, raw)
         except smtplib.SMTPException as exc:
+            kv_set("last_send_error", f"{int(time.time())}|{exc}"[:300])
             raise MailError(f"Сервер отправки отклонил письмо: {exc}") from exc
         except OSError as exc:
+            kv_set("last_send_error", f"{int(time.time())}|недоступен: {exc}"[:300])
             raise MailError("Сервер отправки недоступен, попробуй ещё раз") from exc
         _count_sent(len(external))
+        kv_set("last_send_ok", int(time.time()))
     if local:
-        deliver(raw, local)
+        _local_delivery.flag = True
+        try:
+            deliver(raw, local)
+        finally:
+            _local_delivery.flag = False
     _store(sender_uid, "sent", raw, seen=True)
     return True
+
+
+# ---------------------------------------------------------------- админ: обзор ящиков
+def user_stats():
+    """id -> {total, inbox, sent, unread, last} для таблицы в админке."""
+    out = {}
+    with closing(_db()) as c:
+        for r in c.execute("""SELECT user_id, COUNT(*) total, SUM(folder='inbox') inbox, SUM(folder='sent') sent,
+                              SUM(folder='inbox' AND seen=0) unread, MAX(date) last FROM messages GROUP BY user_id"""):
+            out[r["user_id"]] = {"total": r["total"], "inbox": r["inbox"] or 0, "sent": r["sent"] or 0,
+                                 "unread": r["unread"] or 0, "last": r["last"]}
+    return out
+
+
+def get_user_by_id(uid):
+    with closing(_db()) as c:
+        r = c.execute("SELECT * FROM users WHERE id=?", (int(uid),)).fetchone()
+    if not r:
+        raise MailError("Ящик не найден")
+    return _user_dict(r)
+
+
+def admin_list(user_id, folder="all", query="", page=1, per_page=40):
+    where, args = "user_id=?", [int(user_id)]
+    if folder in LABELS:
+        where += " AND folder=?"
+        args.append(folder)
+    if query:
+        like = f"%{query.lower()}%"
+        where += " AND (ulower(subject) LIKE ? OR ulower(from_name) LIKE ? OR ulower(from_addr) LIKE ? OR ulower(to_name) LIKE ? OR ulower(snippet) LIKE ?)"
+        args += [like] * 5
+    with closing(_db()) as c:
+        total = c.execute(f"SELECT COUNT(*) FROM messages WHERE {where}", args).fetchone()[0]
+        counts = {r["folder"]: r["n"] for r in c.execute(
+            "SELECT folder, COUNT(*) n FROM messages WHERE user_id=? GROUP BY folder", (int(user_id),))}
+        rows = c.execute(f"SELECT * FROM messages WHERE {where} ORDER BY date DESC LIMIT ? OFFSET ?",
+                         args + [per_page, (max(page, 1) - 1) * per_page]).fetchall()
+    items = []
+    for r in rows:
+        dt = datetime.fromtimestamp(r["date"], timezone.utc)
+        items.append({"id": r["id"], "folder": r["folder"], "folder_label": LABELS.get(r["folder"], r["folder"]),
+                      "out": r["folder"] in ("sent", "drafts"), "from_name": r["from_name"], "from_addr": r["from_addr"],
+                      "to_name": r["to_name"], "subject": r["subject"], "snippet": r["snippet"], "date": _fmt_date(dt),
+                      "full_date": dt.astimezone(TZ).strftime("%d.%m.%Y %H:%M"), "seen": bool(r["seen"]),
+                      "attach": bool(r["attach"])})
+    counts["all"] = sum(counts.values())
+    return items, total, counts
+
+
+def admin_message(msg_id):
+    """Письмо для просмотра администратором (не помечает прочитанным)."""
+    with closing(_db()) as c:
+        r = c.execute("SELECT * FROM messages WHERE id=?", (int(msg_id),)).fetchone()
+    if not r:
+        raise MailError("Письмо не найдено")
+    m = _render(r)
+    m["user_id"] = r["user_id"]
+    return m, r
+
+
+def admin_attachment(msg_id, idx):
+    with closing(_db()) as c:
+        r = c.execute("SELECT * FROM messages WHERE id=?", (int(msg_id),)).fetchone()
+    if not r:
+        raise MailError("Письмо не найдено")
+    msg = _load(r)
+    i = 0
+    for part in msg.walk():
+        if part.get_content_maintype() == "multipart" or not part.get_filename():
+            continue
+        if i == int(idx):
+            return _dec(part.get_filename()), part.get_content_type(), part.get_payload(decode=True) or b""
+        i += 1
+    raise MailError("Вложение не найдено")

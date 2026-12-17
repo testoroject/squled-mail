@@ -34,8 +34,19 @@ ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",
 SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "12"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "auto").lower()  # auto | 1 | 0
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
+OPERATOR = {
+    "name": os.environ.get("OPERATOR_NAME", "Squled Studios"),
+    "inn": os.environ.get("OPERATOR_INN", ""),
+    "ogrn": os.environ.get("OPERATOR_OGRN", ""),
+    "address": os.environ.get("OPERATOR_ADDRESS", ""),
+    "email": os.environ.get("OPERATOR_EMAIL", ""),
+    "updated": os.environ.get("PRIVACY_UPDATED", "17.12.2026"),
+    "hosting": os.environ.get("OPERATOR_HOSTING", ""),
+}
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes())}
+for _f in ROOT.glob("*.woff2"):
+    STATIC[_f.name] = ("font/woff2", _f.read_bytes())
 STATIC["icon.svg"] = ("image/svg+xml", ui.logo(64).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1).encode())
 
 SESSIONS, LOCK = {}, threading.Lock()
@@ -113,8 +124,8 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy",
-                         "default-src 'self'; img-src * data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-                         "font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-src 'self' about:; "
+                         "default-src 'self'; img-src * data: blob:; style-src 'self' 'unsafe-inline'; "
+                         "font-src 'self'; script-src 'self' 'unsafe-inline'; frame-src 'self' about:; "
                          "form-action 'self'; base-uri 'none'; object-src 'none'")
 
     def redirect(self, to, cookie=None):
@@ -185,6 +196,8 @@ class App(BaseHTTPRequestHandler):
                 return self.static(path[8:])
             if path == "/health":
                 return self.send_html("ok")
+            if path == "/privacy":
+                return self.send_html(ui.privacy_page(OPERATOR, DOMAIN))
             if path == "/login":
                 return self.login(method, s)
             if path == "/admin/login":
@@ -258,6 +271,8 @@ class App(BaseHTTPRequestHandler):
             email_ += "@" + DOMAIN
         if too_many(ip):
             return self.send_html(ui.login_page("Слишком много попыток. Подожди 10 минут.", email_, domain=DOMAIN), 429)
+        if fields.get("consent") != "on":
+            return self.send_html(ui.login_page("Нужно согласие на обработку персональных данных.", email_, domain=DOMAIN), 400)
         try:
             mb.check_login(email_, fields.get("password", ""))
         except mb.MailError as exc:

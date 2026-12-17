@@ -45,15 +45,20 @@ def size_fmt(n):
         n /= 1024
 
 
-FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
-         '<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Unbounded:wght@600&display=swap" rel="stylesheet">')
+FONTS = ""
 
 
 def page(title, body, cls=""):
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
 <title>{e(title)} · Squled Mail</title><link rel="icon" href="/static/icon.svg">{FONTS}
-<link rel="stylesheet" href="/static/style.css"></head><body class="{cls}">{body}</body></html>"""
+<link rel="stylesheet" href="/static/style.css"></head><body class="{cls}">{body}{footer()}</body></html>"""
+
+
+def footer():
+    return ('<footer class="foot"><div class="wrap"><span>© 2026 Squled Studios</span>'
+            '<a href="/privacy">Политика конфиденциальности</a>'
+            '<span class="dim">Сайт использует только технический cookie для входа. Аналитики и счётчиков нет.</span></div></footer>')
 
 
 def flash_html(flash):
@@ -95,6 +100,7 @@ def login_page(error="", email="", admin=False, domain="", admin_link=False):
 <h1>{title}</h1><p class="sub">{e(sub)}</p>
 <form class="form" method="post">{err}{email_field}
 <label class="inp"><span>Пароль</span><input name="password" type="password" autocomplete="current-password" required placeholder="••••••••••"></label>
+{'' if admin else '<label class="consent"><input type="checkbox" name="consent" required><span>Даю согласие на обработку моих персональных данных в соответствии с <a href="/privacy" target="_blank">Политикой конфиденциальности</a></span></label>'}
 <button class="btn lg">Войти {ic("right", 17, "#fff", 2)}</button></form>
 <div class="hint">{'Нет доступа? Напиши администратору.' if not admin else '<a href="/login">Вход в почту</a>'}{' · <a href="/admin/login">Админка</a>' if admin_link and not admin else ''}</div></div></div>"""
     return page(title, body, "auth-page")
@@ -235,3 +241,43 @@ def admin_page(user, users, domain, configured, flash=None, suggested_pw=""):
 def error_page(user, text):
     body = (header(user) if user else "") + f'<main class="wrap"><div class="card empty" style="margin-top:20px">{ic("x", 30, "#FF6B6B", 1.6)}<h3>{e(text)}</h3><div><a class="btn ghost" href="/" style="margin-top:14px">На главную</a></div></div></main>'
     return page("Ошибка", body)
+
+
+def privacy_page(op, domain):
+    name = e(op["name"]); site = e(domain)
+    req = lambda v, ph: e(v) if v else f'<mark>{ph}</mark>'
+    body = f"""<div class="legal wrap"><a class="brand" href="/login">{logo(36)}<div><b>Squled <span>Mail</span></b><small>squled studios</small></div></a>
+<h1>Политика обработки персональных данных</h1>
+<p class="dim">Редакция от {e(op["updated"])}. Действует для сервиса корпоративной почты на домене {site}.</p>
+<h2>1. Оператор</h2>
+<p>Оператор персональных данных: {name}. ИНН: {req(op["inn"], "ИНН")}. ОГРН/ОГРНИП: {req(op["ogrn"], "ОГРН")}. Адрес: {req(op["address"], "адрес")}. Связь по вопросам персональных данных: {req(op["email"], "email")}.</p>
+<p>Политика составлена в соответствии с Федеральным законом от 27.07.2006 № 152-ФЗ «О персональных данных».</p>
+<h2>2. Чьи данные мы обрабатываем</h2>
+<p>Сервис предназначен только для сотрудников и подрядчиков {name}, которым выдан рабочий почтовый ящик. Публичной регистрации, форм заказа и подписки нет.</p>
+<h2>3. Какие данные и зачем</h2>
+<ul>
+<li><b>Учётные данные:</b> рабочий адрес электронной почты, фамилия и имя, должность (если указана администратором). Цель: создание и ведение рабочего ящика, вход в сервис.</li>
+<li><b>Пароль:</b> используется только для входа в почтовый сервер в момент сессии. Он хранится в оперативной памяти сервера до выхода или окончания сессии (не более 12 часов), не пишется на диск и в журналы.</li>
+<li><b>Переписка:</b> письма, вложения, адреса отправителей и получателей. Цель: работа электронной почты. Письма хранятся у почтового провайдера, а не в этом сервисе.</li>
+<li><b>Технические данные:</b> IP-адрес и время запросов. Цель: защита от подбора пароля и обеспечение безопасности. Хранятся в памяти сервера не дольше 10 минут.</li>
+</ul>
+<h2>4. Правовые основания</h2>
+<p>Согласие субъекта (ст. 9 152-ФЗ), исполнение трудового или гражданско-правового договора с {name} (п. 5 ч. 1 ст. 6 152-ФЗ), законные интересы оператора по обеспечению безопасности информационных систем.</p>
+<h2>5. Передача третьим лицам</h2>
+<ul>
+<li><b>ООО «Яндекс»</b> (сервис «Яндекс 360 для бизнеса»): хранение почты и учётных записей сотрудников, серверы в Российской Федерации.</li>
+<li><b>Хостинг сервиса</b>, на котором работает веб-интерфейс: {req(op.get("hosting",""), "наименование хостинга и страна размещения сервера")}.</li>
+<li><b>Сеть доставки Cloudflare, Inc.</b> (США), если включена: защищённое соединение (HTTPS) и защита от атак. Через неё проходит трафик, включая IP-адрес. Это трансграничная передача, сведения о ней указаны в уведомлении в Роскомнадзор.</li>
+</ul>
+<p>Данные не продаются и не используются для рекламы. Иным лицам данные передаются только по требованию закона.</p>
+<h2>6. Cookie</h2>
+<p>Используется один технический cookie <code>sq_sid</code>: он нужен, чтобы вы оставались в почте после входа, и удаляется после выхода. Аналитических и рекламных cookie, счётчиков и пикселей нет.</p>
+<h2>7. Сроки хранения</h2>
+<p>Учётная запись хранится, пока действует договор с сотрудником, и удаляется или блокируется после его прекращения, если закон не требует хранить дольше. Сессии удаляются при выходе или через 12 часов.</p>
+<h2>8. Защита данных</h2>
+<p>Шифрование соединения (HTTPS), защита от подделки запросов (CSRF), ограничение попыток входа, изоляция HTML-писем, доступ к администрированию только у уполномоченных лиц, резервное копирование конфигурации сервера.</p>
+<h2>9. Ваши права</h2>
+<p>Вы вправе узнать, какие данные о вас обрабатываются, потребовать их уточнения, блокирования или удаления, отозвать согласие и обжаловать действия оператора в Роскомнадзоре или суде (ст. 14, 21 152-ФЗ). Запрос направляйте на {req(op["email"], "email")}. Ответим в течение 10 рабочих дней (срок может быть продлён на 5 рабочих дней с уведомлением о причинах).</p>
+<h2>10. Изменения</h2>
+<p>Актуальная редакция всегда доступна по адресу <a href="/privacy">{site}/privacy</a>.</p></div>"""
+    return page("Политика конфиденциальности", body, "legal-page")

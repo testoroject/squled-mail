@@ -93,6 +93,22 @@ COPY_JS = """<script>
         function(err){btn.disabled=false;btn.classList.remove('busy');sqToast(err)})};
     undo.onclick=function(){if(!saved)return;el('body').value=saved.body;if(el('greeting'))el('greeting').value=saved.greeting;var s=el('subject');if(s&&s.type!=='hidden')s.value=saved.subject;saved=null;undo.hidden=true;sqToast('Вернул оригинал')};
   });
+  /* motion */
+  var RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  document.addEventListener('pointerdown',function(ev){if(RM)return;var b=ev.target.closest('.btn,.ib,.tab,.mi,.ft');if(!b||b.disabled)return;
+    var r=b.getBoundingClientRect(),d=Math.max(r.width,r.height)*2,sp=document.createElement('span');sp.className='ripple';
+    sp.style.cssText='width:'+d+'px;height:'+d+'px;left:'+(ev.clientX-r.left-d/2)+'px;top:'+(ev.clientY-r.top-d/2)+'px';b.appendChild(sp);setTimeout(function(){sp.remove()},600)});
+  var tb=document.querySelector('nav.tabs');
+  if(tb){var ind=document.createElement('span');ind.className='tab-ind';tb.prepend(ind);tb.classList.add('js');
+    function place(t,instant){if(!t){ind.style.opacity=0;return}if(instant)ind.style.transition='none';ind.style.opacity=1;ind.style.left=t.offsetLeft+'px';ind.style.top=t.offsetTop+'px';ind.style.width=t.offsetWidth+'px';
+      if(instant){ind.offsetWidth;ind.style.transition=''}}
+    var on=tb.querySelector('.tab.on');place(on,true);
+    tb.querySelectorAll('.tab').forEach(function(t){t.addEventListener('mouseenter',function(){place(t)});t.addEventListener('click',function(){place(t)})});
+    tb.addEventListener('mouseleave',function(){place(on)});addEventListener('resize',function(){place(on,true)})}
+  var top=document.querySelector('.top');if(top){var sc=function(){top.classList.toggle('scrolled',scrollY>8)};addEventListener('scroll',sc,{passive:true});sc()}
+  if(window.HTMLDialogElement&&!RM){var oc=HTMLDialogElement.prototype.close;
+    HTMLDialogElement.prototype.close=function(v){var d=this;if(!d.open||d.classList.contains('closing'))return oc.call(d,v);d.classList.add('closing');setTimeout(function(){d.classList.remove('closing');oc.call(d,v)},190)};
+    document.addEventListener('cancel',function(ev){if(ev.target.tagName==='DIALOG'){ev.preventDefault();ev.target.close()}},true)}
   window.addEventListener('pageshow',function(){document.querySelectorAll('.btn.busy').forEach(function(b){b.disabled=false;b.classList.remove('busy')})});
   document.addEventListener('submit',function(ev){var f=ev.target,b=ev.submitter;
     if(f.method==='post'&&b&&b.classList.contains('btn')){setTimeout(function(){b.disabled=true;b.classList.add('busy')},0)}});
@@ -479,10 +495,10 @@ $('#bx-q').oninput=function(){clearTimeout(qt);qt=setTimeout(function(){state.q=
 function load(more){
  var u='/admin/api/box?id='+encodeURIComponent(state.id)+'&f='+state.f+'&p='+state.p+'&q='+encodeURIComponent(state.q);
  fetch(u,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){
-  if(d.error){$('#bx-list').innerHTML='';$('#bx-list').appendChild(el('div','loading',d.error));return}
+  if(d.error){$('#bx-list').innerHTML='';$('#bx-list').appendChild(el('div','loading err',d.error));return}
   renderHead(d.user);renderTabs(d.counts);
   state.items=more?state.items.concat(d.items):d.items;renderList(d.total,d.page*d.per_page<d.total);
- }).catch(function(){$('#bx-list').innerHTML='<div class="loading">Не получилось загрузить</div>'});
+ }).catch(function(){$('#bx-list').innerHTML='<div class="loading err">Не получилось загрузить</div>'});
 }
 function renderHead(u){var w=$('#bx-who');w.innerHTML='';w.appendChild(av(u.displayName,u.email));
  var t=el('div');t.style.minWidth='0';var n=el('div','nm',u.displayName);if(u.isAdmin){n.appendChild(el('span','tag y','admin'))}if(!u.isEnabled){n.appendChild(el('span','tag','отключён'))}
@@ -510,7 +526,7 @@ function renderList(total,hasMore){var L=$('#bx-list');L.innerHTML='';
 }
 function openMsg(id){var V=$('#bx-view');V.innerHTML='<div class="loading">Открываю…</div>';box.classList.add('viewing');
  fetch('/admin/api/msg?id='+id,{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(m){V.innerHTML='';
-  if(m.error){V.appendChild(el('div','loading',m.error));return}
+  if(m.error){V.appendChild(el('div','loading err',m.error));return}
   var bk=el('button','btn ghost sm only-m');bk.type='button';bk.innerHTML=ICON.back+'К списку';bk.onclick=function(){box.classList.remove('viewing')};V.appendChild(bk);
   V.appendChild(el('h2','vh',m.subject));
   var ch=el('div','chips');ch.appendChild(el('span','tag b',m.folder_label));if(m.attachments.length)ch.appendChild(el('span','tag y',m.attachments.length+' влож.'));V.appendChild(ch);
@@ -522,7 +538,7 @@ function openMsg(id){var V=$('#bx-view');V.innerHTML='<div class="loading">От�
   if(m.attachments.length){var as=el('div','atts');m.attachments.forEach(function(a){var x=el('a','att');x.href='/admin/att/'+m.id+'/'+a.idx;
    var ext=(a.name.indexOf('.')>-1?a.name.split('.').pop():'FILE').slice(0,4).toUpperCase();x.appendChild(el('div','ext',ext));
    var nm=el('div','nm',a.name);nm.appendChild(el('small',null,Math.max(1,Math.round(a.size/1024))+' КБ'));x.appendChild(nm);x.insertAdjacentHTML('beforeend',ICON.dl);as.appendChild(x)});V.appendChild(as)}
- }).catch(function(){V.innerHTML='<div class="loading">Не получилось открыть письмо</div>'})}
+ }).catch(function(){V.innerHTML='<div class="loading err">Не получилось открыть письмо</div>'})}
 })();
 """
 

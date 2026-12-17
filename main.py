@@ -113,6 +113,9 @@ class App(BaseHTTPRequestHandler):
     def session(self):
         c = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
         sid = c["sq_sid"].value if "sq_sid" in c else None
+        return self.session_by_sid(sid)
+
+    def session_by_sid(self, sid):
         if not sid:
             return None, None
         with LOCK:
@@ -247,6 +250,8 @@ class App(BaseHTTPRequestHandler):
                 return self.send_html("ok")
             if path == "/api/inbound" and method == "POST":
                 return self.inbound()
+            if path.startswith("/api/v1/"):
+                return self.api(method, path[8:], qs)
             if path == "/portfolio" or path == "/portfolio/":
                 return self.send_html(pfui.index_page(pf.projects(), pf.partners(), pf.settings()))
             m = re.fullmatch(r"/portfolio/([a-z0-9-]{1,60})/?", path)
@@ -459,6 +464,114 @@ class App(BaseHTTPRequestHandler):
             mb.delete_message(s["email"], draft_id, only_folder="drafts")
         self.flash(s, "ok", "Письмо отправлено")
         return self.redirect(back if back.startswith("/m/") else "/f/inbox")
+
+    # ------------------------------------------------------------------ API для iOS-приложения
+    def api(self, method, ep, qs):
+        """JSON API. Авторизация только заголовком Authorization: Bearer <token> (без cookie, CSRF не нужен)."""
+        try:
+            if ep == "login" and method == "POST":
+                return self.api_login()
+            auth = self.headers.get("Authorization", "")
+            sid = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+            sid, s = self.session_by_sid(sid)
+            if not s or s.get("admin_only"):
+                return self.send_json({"error": "Нужно войти заново"}, 401)
+            e = s["email"]
+            if ep == "logout" and method == "POST":
+                with LOCK:
+                    SESSIONS.pop(sid, None)
+                mb.session_drop(sid)
+                return self.send_json({"ok": True})
+            if ep == "me":
+                return self.send_json({"email": e, "name": s.get("name", ""), "is_admin": bool(s.get("is_admin")),
+                                       "domain": DOMAIN, "counts": self.counts(s)})
+            if ep == "messages":
+                key = qs.get("folder", "inbox")
+                if key not in mb.LABELS:
+                    return self.send_json({"error": "Нет такой папки"}, 400)
+                page_n = int(qs.get("page", "1")) if str(qs.get("page", "1")).isdigit() else 1
+                items, total = mb.list_messages(e, "", key, max(1, page_n), 30, (qs.get("q") or "").strip()[:200])
+                return self.send_json({"items": items, "total": total, "page": page_n, "per_page": 30, "counts": self.counts(s)})
+            if ep == "message":
+                key, uid = qs.get("folder", "inbox"), qs.get("id", "")
+                if key not in mb.LABELS or not uid.isdigit():
+                    return self.send_json({"error": "Неверный запрос"}, 400)
+                m = mb.get_message(e, "", key, uid)
+                m["html"] = ui.mail_html(m["html"]) if m.get("html") else ""
+                return self.send_json(m)
+            if ep == "draft":
+                if not str(qs.get("id", "")).isdigit():
+                    return self.send_json({"error": "Неверный запрос"}, 400)
+                return self.send_json(mb.get_draft(e, qs["id"]))
+            if ep == "att":
+                key, uid, idx = qs.get("folder", "inbox"), qs.get("id", ""), qs.get("idx", "0")
+                if key not in mb.LABELS or not uid.isdigit() or not idx.isdigit():
+                    return self.send_json({"error": "Неверный запрос"}, 400)
+                return self.attachment(s, key, uid, int(idx))
+            if method != "POST":
+                return self.send_json({"error": "Неизвестный запрос"}, 404)
+            f, files = self.read_form()
+            if ep == "action":
+                key, uid, act = f.get("folder", "inbox"), f.get("id", ""), f.get("act", "")
+                if key not in mb.LABELS or not uid.isdigit():
+                    return self.send_json({"error": "Неверный запрос"}, 400)
+                if act in ("star", "unstar"):
+                    mb.set_flag(e, "", key, uid, "\\Flagged", act == "star")
+                elif act in ("read", "unread"):
+                    mb.set_flag(e, "", key, uid, "\\Seen", act == "read")
+                elif act == "delete":
+                    mb.move_to(e, "", key, uid, "trash")
+                elif act == "archive":
+                    mb.move_to(e, "", key, uid, "archive")
+                elif act == "restore":
+                    mb.move_to(e, "", key, uid, "inbox")
+                else:
+                    return self.send_json({"error": "Неизвестное действие"}, 400)
+                return self.send_json({"ok": True, "counts": self.counts(s)})
+            if ep == "send":
+                draft_id = f.get("draft_id", "") if (f.get("draft_id") or "").isdigit() else ""
+                design = f.get("design", "on") in ("on", "1", "true")
+                if f.get("action") == "draft":
+                    mb.save_draft(e, s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""), f.get("body", ""),
+                                  files, draft_id, f.get("greeting", ""), design)
+                    return self.send_json({"ok": True, "draft": True})
+                try:
+                    mb.send(e, "", s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""), f.get("body", ""),
+                            files, f.get("in_reply_to", ""), f.get("references", ""), f.get("greeting", ""), design)
+                except mb.MailError as exc:
+                    return self.send_json({"error": str(exc)}, 400)
+                if draft_id:
+                    mb.delete_message(e, draft_id, only_folder="drafts")
+                return self.send_json({"ok": True})
+            if ep == "translate":
+                return self.translate_api(s, f)
+            return self.send_json({"error": "Неизвестный запрос"}, 404)
+        except mb.MailError as exc:
+            return self.send_json({"error": str(exc)}, 400)
+
+    def api_login(self):
+        ip = self.client_ip()
+        if too_many(ip):
+            return self.send_json({"error": "Слишком много попыток. Подожди 10 минут."}, 429)
+        f, _ = self.read_form()
+        login = (f.get("login") or "").strip().lower()
+        if login and "@" not in login:
+            login += "@" + DOMAIN
+        if f.get("consent") not in ("on", "1", "true"):
+            return self.send_json({"error": "Нужно согласие на обработку персональных данных"}, 400)
+        try:
+            u = mb.check_login(login, f.get("password", ""))
+        except mb.MailError as exc:
+            note_fail(ip)
+            return self.send_json({"error": str(exc)}, 401)
+        sid = new_session(u["email"], "", u["displayName"])
+        with LOCK:
+            SESSIONS[sid]["exp"] = time.time() + 180 * 86400
+            SESSIONS[sid]["is_admin"] = bool(u["isAdmin"])
+            SESSIONS[sid]["app"] = True
+        mb.session_save(sid, SESSIONS[sid])
+        return self.send_json({"token": sid, "email": u["email"], "name": u["displayName"], "is_admin": bool(u["isAdmin"]),
+                               "domain": DOMAIN})
 
     def translate_api(self, s, f):
         now = time.time()

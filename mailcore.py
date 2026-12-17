@@ -435,16 +435,16 @@ def _count_sent(n):
         c.execute("INSERT INTO sendlog(day,n) VALUES(?,?) ON CONFLICT(day) DO UPDATE SET n=n+?", (day, n, n))
 
 
-def designed(login, display_name, greeting, body, subject=""):
+def designed(login, display_name, greeting, body, subject="", cta=None):
     """HTML+текст в фирменном шаблоне от имени сотрудника."""
     import mailtpl
     u = get_user(local_part(login) or "")
     return mailtpl.render(greeting, body, display_name or local_part(login), f"{local_part(login)}@{DOMAIN}",
-                          (u["position"] if u else "") or "", subject)
+                          (u["position"] if u else "") or "", subject, cta)
 
 
 def send(login, password, display_name, to, cc, subject, body, attachments=(), in_reply_to="", references="",
-         greeting="", design=False):
+         greeting="", design=False, cta=None, headers=None):
     sender_uid = _uid_of(login)
     sender = f"{local_part(login)}@{DOMAIN}"
     rcpt_to = [a for _, a in getaddresses([to or ""]) if a]
@@ -463,11 +463,14 @@ def send(login, password, display_name, to, cc, subject, body, attachments=(), i
     m["Subject"] = subject or "(без темы)"
     m["Date"] = formatdate(localtime=True)
     m["Message-ID"] = make_msgid(domain=DOMAIN)
+    for hk, hv in (headers or {}).items():
+        if hk in ("List-Unsubscribe", "X-Squled-Campaign") and hv:
+            m[hk] = hv
     if in_reply_to:
         m["In-Reply-To"] = in_reply_to
         m["References"] = (references + " " + in_reply_to).strip()
     if design:
-        html_, text = designed(login, display_name, greeting, body, subject)
+        html_, text = designed(login, display_name, greeting, body, subject, cta)
         m.set_content(text)
         m.add_alternative(html_, subtype="html")
     else:

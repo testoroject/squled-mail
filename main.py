@@ -67,6 +67,31 @@ SESSIONS, LOCK = {}, threading.Lock()
 ATTEMPTS = {}  # ip -> [timestamps]
 
 
+SERVICE_TOKENS = {}
+for _pair in os.environ.get("SERVICE_TOKENS", "").split(","):
+    _login, _, _tok = _pair.strip().partition(":")
+    if _login and len(_tok) >= 24:
+        SERVICE_TOKENS[_tok] = _login.lower()
+
+
+def service_session(token):
+    """Сервисный ключ для ботов (например, рассылка от andrey@). Создаёт ящик, если его нет."""
+    if not token or not SERVICE_TOKENS:
+        return None
+    for tok, login in SERVICE_TOKENS.items():
+        if hmac.compare_digest(tok, token):
+            u = mb.get_user(login)
+            if not u:
+                mb.create_user(login, "Андрей", "", secrets.token_urlsafe(18), "Менеджер проектов")
+                u = mb.get_user(login)
+            if not u or not u["enabled"]:
+                return None
+            name = " ".join(x for x in (u["first"], u["last"]) if x) or login
+            return {"email": f"{login}@{DOMAIN}", "password": "", "name": name, "csrf": "", "is_admin": False,
+                    "admin_only": False, "exp": time.time() + 3600, "flash": None, "service": True}
+    return None
+
+
 def new_session(email, password, name, admin_only=False):
     sid = secrets.token_urlsafe(32)
     with LOCK:
@@ -473,11 +498,17 @@ class App(BaseHTTPRequestHandler):
                 return self.api_login()
             auth = self.headers.get("Authorization", "")
             sid = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
-            sid, s = self.session_by_sid(sid)
+            svc = service_session(sid)
+            if svc:
+                s = svc
+            else:
+                sid, s = self.session_by_sid(sid)
             if not s or s.get("admin_only"):
                 return self.send_json({"error": "Нужно войти заново"}, 401)
             e = s["email"]
             if ep == "logout" and method == "POST":
+                if s.get("service"):
+                    return self.send_json({"ok": True})
                 with LOCK:
                     SESSIONS.pop(sid, None)
                 mb.session_drop(sid)
@@ -535,9 +566,15 @@ class App(BaseHTTPRequestHandler):
                     mb.save_draft(e, s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""), f.get("body", ""),
                                   files, draft_id, f.get("greeting", ""), design)
                     return self.send_json({"ok": True, "draft": True})
+                cta = (f.get("cta_text", "")[:60], f.get("cta_url", "")[:300]) if f.get("cta_text") else None
+                hdrs = {}
+                if f.get("list_unsub") in ("1", "on", "true"):
+                    hdrs["List-Unsubscribe"] = f"<mailto:{e}?subject=unsubscribe>"
+                if f.get("campaign"):
+                    hdrs["X-Squled-Campaign"] = f.get("campaign", "")[:40]
                 try:
                     mb.send(e, "", s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""), f.get("body", ""),
-                            files, f.get("in_reply_to", ""), f.get("references", ""), f.get("greeting", ""), design)
+                            files, f.get("in_reply_to", ""), f.get("references", ""), f.get("greeting", ""), design, cta, hdrs)
                 except mb.MailError as exc:
                     return self.send_json({"error": str(exc)}, 400)
                 if draft_id:

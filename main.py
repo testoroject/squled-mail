@@ -32,7 +32,8 @@ import y360
 DOMAIN = os.environ.get("MAIL_DOMAIN", "squled.ru").strip()
 ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",") if a.strip()}
 SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "12"))
-COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") == "1"
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "auto").lower()  # auto | 1 | 0
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes())}
 STATIC["icon.svg"] = ("image/svg+xml", ui.logo(64).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1).encode())
@@ -41,11 +42,12 @@ SESSIONS, LOCK = {}, threading.Lock()
 ATTEMPTS = {}  # ip -> [timestamps]
 
 
-def new_session(email, password, name):
+def new_session(email, password, name, admin_only=False):
     sid = secrets.token_urlsafe(32)
     with LOCK:
         SESSIONS[sid] = {"email": email, "password": password, "name": name, "csrf": secrets.token_urlsafe(24),
-                         "is_admin": email.lower() in ADMINS, "exp": time.time() + SESSION_HOURS * 3600, "flash": None}
+                         "is_admin": admin_only or email.lower() in ADMINS, "admin_only": admin_only,
+                         "exp": time.time() + SESSION_HOURS * 3600, "flash": None}
     return sid
 
 
@@ -124,8 +126,13 @@ class App(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def is_https(self):
+        return (self.headers.get("X-Forwarded-Proto", "").lower() == "https"
+                or '"scheme":"https"' in self.headers.get("CF-Visitor", "").replace(" ", ""))
+
     def cookie(self, sid, max_age):
-        secure = "; Secure" if COOKIE_SECURE else ""
+        on = COOKIE_SECURE == "1" or (COOKIE_SECURE == "auto" and self.is_https())
+        secure = "; Secure" if on else ""
         return f"sq_sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
 
     def read_form(self):
@@ -180,8 +187,12 @@ class App(BaseHTTPRequestHandler):
                 return self.send_html("ok")
             if path == "/login":
                 return self.login(method, s)
+            if path == "/admin/login":
+                return self.admin_login(method, s)
             if not s:
                 return self.redirect("/login")
+            if s.get("admin_only") and not (path.startswith("/admin") or path == "/logout"):
+                return self.redirect("/admin")
             if method == "POST":
                 fields, files = self.read_form()
                 if not hmac.compare_digest(fields.get("csrf", ""), s["csrf"]):
@@ -239,7 +250,7 @@ class App(BaseHTTPRequestHandler):
         if s and method == "GET":
             return self.redirect("/")
         if method == "GET":
-            return self.send_html(ui.login_page(domain=DOMAIN))
+            return self.send_html(ui.login_page(domain=DOMAIN, admin_link=bool(ADMIN_PASSWORD)))
         ip = self.client_ip()
         fields, _ = self.read_form()
         email_ = (fields.get("email") or "").strip().lower()
@@ -255,6 +266,23 @@ class App(BaseHTTPRequestHandler):
         name = email_.split("@")[0]
         sid = new_session(email_, fields.get("password", ""), name)
         return self.redirect("/", self.cookie(sid, SESSION_HOURS * 3600))
+
+    def admin_login(self, method, s):
+        if not ADMIN_PASSWORD:
+            return self.redirect("/login")
+        if s and s.get("is_admin") and method == "GET":
+            return self.redirect("/admin")
+        if method == "GET":
+            return self.send_html(ui.login_page(admin=True, domain=DOMAIN))
+        ip = self.client_ip()
+        if too_many(ip):
+            return self.send_html(ui.login_page("Слишком много попыток. Подожди 10 минут.", admin=True, domain=DOMAIN), 429)
+        fields, _ = self.read_form()
+        if not hmac.compare_digest(fields.get("password", "").encode(), ADMIN_PASSWORD.encode()):
+            note_fail(ip)
+            return self.send_html(ui.login_page("Неверный пароль администратора", admin=True, domain=DOMAIN), 401)
+        sid = new_session("admin", "", "Администратор", admin_only=True)
+        return self.redirect("/admin", self.cookie(sid, SESSION_HOURS * 3600))
 
     def counts(self, s):
         try:

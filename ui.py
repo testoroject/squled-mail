@@ -26,8 +26,11 @@ def mark():
 
 
 def initials(name):
-    parts = [p for p in (name or "?").replace("@", " ").replace(".", " ").split() if p]
-    return ("".join(p[0] for p in parts[:2]) or "?").upper()
+    import re as _re
+    words = _re.findall(r"[^\W\d_]+", (name or "").split("@")[0], _re.UNICODE)
+    skip = {"ооо", "ип", "зао", "оао", "ао", "llc", "inc", "ltd", "team", "команда"}
+    words = [w for w in words if w.lower() not in skip] or words
+    return ("".join(w[0] for w in words[:2]) or "?").upper()
 
 
 def avatar(name, seed=""):
@@ -62,6 +65,12 @@ def flash_html(flash):
 
 def header(user, admin=False):
     name = user.get("name") or user["email"]
+    if user.get("admin_only"):
+        return f"""<header class="top"><div class="wrap"><div class="bar">
+<a class="brand" href="/admin">{logo(36)}<div><b>Squled <span>Admin</span></b><small>squled studios</small></div></a>
+<div class="acct"><div class="av me">{ic("key", 14, "#fff", 2)}</div><span>Администратор</span></div>
+<div class="icons"><form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{e(user["csrf"])}">
+<button class="ib" title="Выйти">{ic("logout", 17)}</button></form></div></div></div></header>"""
     right = (f'<a class="ib hide-m" href="/admin" title="Админка">{ic("users", 17)}</a>' if user.get("is_admin") and not admin else "")
     right += (f'<a class="ib" href="/" title="Почта">{ic("mail", 17)}</a>' if admin else
               f'<a class="ib hide-m" href="javascript:location.reload()" title="Обновить">{ic("refresh", 17)}</a>'
@@ -74,7 +83,7 @@ def header(user, admin=False):
 <div class="icons">{right}</div></div></div></header>"""
 
 
-def login_page(error="", email="", admin=False, domain=""):
+def login_page(error="", email="", admin=False, domain="", admin_link=False):
     title = "Вход в админку" if admin else "Вход в почту"
     sub = "Пароль администратора из настроек сервера" if admin else f"Рабочий адрес на домене {domain}" if domain else "Рабочий адрес Squled Studios"
     email_field = "" if admin else f"""<label class="inp"><span>Почта</span>
@@ -87,7 +96,7 @@ def login_page(error="", email="", admin=False, domain=""):
 <form class="form" method="post">{err}{email_field}
 <label class="inp"><span>Пароль</span><input name="password" type="password" autocomplete="current-password" required placeholder="••••••••••"></label>
 <button class="btn lg">Войти {ic("right", 17, "#fff", 2)}</button></form>
-<div class="hint">{'Нет доступа? Напиши администратору.' if not admin else 'Админка Squled Mail'}</div></div></div>"""
+<div class="hint">{'Нет доступа? Напиши администратору.' if not admin else '<a href="/login">Вход в почту</a>'}{' · <a href="/admin/login">Админка</a>' if admin_link and not admin else ''}</div></div></div>"""
     return page(title, body, "auth-page")
 
 

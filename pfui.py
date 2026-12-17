@@ -17,7 +17,7 @@ def _paras(text):
 def _avatar(p, size=56):
     if p.get("avatar"):
         return f'<img class="pav" src="{media_url(p["avatar"])}" width="{size}" height="{size}" alt="" loading="lazy">'
-    return f'<span class="pav letter" style="--c:{e(p.get("color") or "#1242D2")};width:{size}px;height:{size}px">{e((p["title"] or "?")[:1])}</span>'
+    return ""
 
 
 def _shell(title, body, desc="", og_image=""):
@@ -52,19 +52,15 @@ def _foot(st):
 def _partners(st, partners):
     if not partners:
         return ""
-    cards = []
+    items = []
     for pr in partners:
-        logo_html = (f'<img src="{media_url(pr["logo"])}" alt="{e(pr["name"])}" loading="lazy">' if pr.get("logo")
-                     else f'<span class="pl-letter">{e(pr["name"][:1])}</span>')
+        logo_html = f'<img src="{media_url(pr["logo"])}" alt="" width="28" height="28" loading="lazy">' if pr.get("logo") else ""
         href = pr.get("url") or (f"https://t.me/{pr['handle']}" if pr.get("handle") else "")
-        tag = "a" if href else "div"
+        tag = "a" if href else "span"
         attrs = f' href="{e(href)}" target="_blank" rel="noopener"' if href else ""
-        cards.append(f"""<{tag} class="partner reveal"{attrs}><div class="pl">{logo_html}</div>
-<div class="pt"><b>{e(pr['name'])}</b>{f'<span>{e(pr["label"])}</span>' if pr.get('label') else ''}</div>
-{f'<span class="handle">@{e(pr["handle"])} {ic("right", 14, "currentColor", 2)}</span>' if pr.get('handle') else ''}</{tag}>""")
+        items.append(f'<{tag} class="plogo"{attrs}>{logo_html}<b>{e(pr["name"])}</b></{tag}>')
     return f"""<section class="pf-partners" id="partners"><div class="pf-wrap">
-<div class="eyebrow reveal">Партнёры</div><h2 class="reveal">{e(st['partners_title'])}</h2>
-<div class="partners">{''.join(cards)}</div></div></section>"""
+<p class="pf-ptitle">{e(st['partners_title'])}</p><div class="plogos">{''.join(items)}</div></div></section>"""
 
 
 def index_page(projects, partners, st):
@@ -79,21 +75,16 @@ def index_page(projects, partners, st):
         cover = (f'<img src="{media_url(p["cover"])}" alt="{e(p["title"])}" loading="{"eager" if i < 2 else "lazy"}">' if p.get("cover")
                  else '<div class="nocover"></div>')
         chips = "".join(f'<span class="chip-t">{e(t)}</span>' for t in p["tags"][:3])
-        badge = f'<span class="vbadge">{ic("eye", 12, "#fff", 2)}моушн</span>' if p.get("video_count") else ""
+        badge = ""
         cards.append(f"""<a class="work reveal{' big' if i == 0 else ''}" href="/portfolio/{e(p['slug'])}" style="--c:{e(p['color'] or '#1242D2')}"
  data-tags="{e('|'.join(p['tags']))}"><div class="wimg">{cover}{badge}</div>
 <div class="wmeta">{_avatar(p, 46)}<div class="wt"><b>{e(p['title'])}</b><span>{e(p['tagline'])}</span></div>
 <span class="warrow">{ic("right", 18, "currentColor", 2)}</span></div><div class="wchips">{chips}</div></a>""")
     filters = '<button class="flt on" data-f="">Все</button>' + "".join(f'<button class="flt" data-f="{e(t)}">{e(t)}</button>' for t in tags)
-    marquee = " ".join(f"<span>{e(t)}</span><i>✦</i>" for t in (tags or ["Design"]) * 3)
     body = f"""{_nav(st)}<main>
-<section class="pf-hero"><div class="pf-glow"></div><div class="pf-wrap">
-<div class="eyebrow reveal">Портфолио · Squled Studios</div>
+<section class="pf-hero"><div class="pf-wrap">
 <h1 class="reveal">{e(st['headline'])}</h1><p class="lead reveal">{e(st['subtitle'])}</p>
-<div class="stats reveal"><div><b data-count="{len(projects)}">{len(projects)}</b><span>проектов</span></div>
-<div><b data-count="{media_total}">{media_total}</b><span>работ в кейсах</span></div><div><b>2026</b><span>свежие релизы</span></div></div>
 </div></section>
-<div class="marquee" aria-hidden="true"><div class="mq">{marquee}{marquee}</div></div>
 <section class="pf-wrap" id="works"><div class="filters reveal">{filters}</div><div class="works">{''.join(cards)}</div>
 {'' if projects else '<div class="empty"><h3>Скоро здесь будут работы</h3></div>'}</section>
 {_partners(st, partners)}</main>{_foot(st)}"""
@@ -118,18 +109,18 @@ def project_page(p, nxt, st):
     nxt_html = ""
     if nxt:
         nxt_html = f"""<a class="next reveal" href="/portfolio/{e(nxt['slug'])}" style="--c:{e(nxt['color'] or '#1242D2')}">
-<span class="eyebrow">Следующий проект</span><div class="nx">{_avatar(nxt, 64)}<div><b>{e(nxt['title'])}</b><span>{e(nxt['tagline'])}</span></div>
+<span class="nx-l">Следующий проект</span><div class="nx"><div><b>{e(nxt['title'])}</b><span>{e(nxt['tagline'])}</span></div>
 <span class="warrow">{ic("right", 22, "currentColor", 2)}</span></div>{f'<img src="{media_url(nxt["cover"])}" alt="" loading="lazy">' if nxt.get('cover') else ''}</a>"""
     tg = st.get("contact_tg")
     body = f"""{_nav(st, back=True)}<main style="--c:{e(p['color'] or '#1242D2')}">
-<section class="case-hero"><div class="pf-glow c"></div><div class="pf-wrap">
-<div class="case-head reveal">{_avatar(p, 72)}<div><div class="eyebrow">Кейс</div><h1>{e(p['title'])}</h1></div></div>
+<section class="case-hero"><div class="pf-wrap">
+<div class="case-head reveal">{_avatar(p, 64)}<div><h1>{e(p['title'])}</h1></div></div>
 <p class="lead reveal">{e(p['tagline'])}</p><div class="case-meta reveal">{meta}</div></div></section>
 {f'<div class="pf-wrap"><div class="case-cover reveal"><img src="{media_url(p["cover"])}" alt="{e(p["title"])}"></div></div>' if p.get('cover') else ''}
 <section class="pf-wrap case-body"><div class="desc reveal">{_paras(p['description'])}</div></section>
 <section class="pf-wrap"><div class="gallery">{''.join(items)}</div></section>
 <section class="pf-wrap">{nxt_html}
-{f'<div class="case-cta reveal"><h2>Хочешь так же?</h2><a class="btn pf-cta lg" href="https://t.me/{e(tg)}" target="_blank" rel="noopener">Написать в Telegram {ic("right", 16, "#fff", 2)}</a></div>' if tg else ''}</section>
+{f'<div class="case-cta reveal"><h2>Обсудим ваш проект</h2><a class="btn pf-cta" href="https://t.me/{e(tg)}" target="_blank" rel="noopener">Написать в Telegram {ic("right", 16, "#fff", 2)}</a></div>' if tg else ''}</section>
 </main>{_foot(st)}<div class="lb" id="lb" hidden><button class="lbx" data-x title="Закрыть">{ic("x", 20, "#fff", 2)}</button>
 <button class="lbp" data-p title="Назад">{ic("left", 22, "#fff", 2)}</button><button class="lbn" data-n title="Вперёд">{ic("right", 22, "#fff", 2)}</button>
 <div class="lbin"><img alt=""><video controls playsinline></video></div><div class="lbcap"></div></div>"""
@@ -142,17 +133,9 @@ var RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
 var io=('IntersectionObserver' in window)&&!RM?new IntersectionObserver(function(es){es.forEach(function(x){if(x.isIntersecting){x.target.classList.add('in');io.unobserve(x.target)}})},{rootMargin:'0px 0px -8% 0px',threshold:.08}):null;
 document.querySelectorAll('.reveal').forEach(function(el,i){if(io){el.style.transitionDelay=(Math.min(i%6,5)*60)+'ms';io.observe(el)}else el.classList.add('in')});
 var nav=document.querySelector('.pf-nav');function sc(){nav&&nav.classList.toggle('scrolled',scrollY>10)}addEventListener('scroll',sc,{passive:true});sc();
-/* count up */
-document.querySelectorAll('[data-count]').forEach(function(b){var n=+b.getAttribute('data-count');if(RM||!n)return;var t0=null;b.textContent='0';
- function step(t){if(!t0)t0=t;var k=Math.min(1,(t-t0)/1100);b.textContent=Math.round(n*(1-Math.pow(1-k,3)));if(k<1)requestAnimationFrame(step)}setTimeout(function(){requestAnimationFrame(step)},350)});
 /* filters */
 var fl=document.querySelectorAll('.flt');fl.forEach(function(b){b.onclick=function(){fl.forEach(function(x){x.classList.toggle('on',x===b)});var f=b.getAttribute('data-f');
  document.querySelectorAll('.work').forEach(function(w){var ok=!f||w.getAttribute('data-tags').split('|').indexOf(f)>-1;w.classList.toggle('hide',!ok)})}});
-/* tilt + spotlight */
-if(!RM&&matchMedia('(hover:hover)').matches){document.querySelectorAll('.work,.partner').forEach(function(w){
- w.addEventListener('pointermove',function(ev){var r=w.getBoundingClientRect(),x=(ev.clientX-r.left)/r.width,y=(ev.clientY-r.top)/r.height;
-  w.style.setProperty('--mx',(x*100)+'%');w.style.setProperty('--my',(y*100)+'%');w.style.transform='perspective(900px) rotateX('+((.5-y)*4)+'deg) rotateY('+((x-.5)*5)+'deg) translateY(-4px)'});
- w.addEventListener('pointerleave',function(){w.style.transform=''})})}
 /* video: click toggles */
 document.querySelectorAll('.gv video').forEach(function(v){v.addEventListener('click',function(){v.paused?v.play():v.pause()});
  if(io){var vo=new IntersectionObserver(function(es){es.forEach(function(x){if(x.isIntersecting)v.play().catch(function(){});else v.pause()})});vo.observe(v)}});

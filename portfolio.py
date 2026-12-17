@@ -45,6 +45,20 @@ CREATE TABLE IF NOT EXISTS pf_settings(k TEXT PRIMARY KEY, v TEXT);
         except Exception:
             import traceback
             traceback.print_exc()
+    _clean_v1()
+
+
+def _clean_v1():
+    """Убираем сгенерированные аватарки и старый заголовок (один раз)."""
+    with _lock, closing(_db()) as c:
+        if c.execute("SELECT v FROM pf_settings WHERE k='clean_v1'").fetchone():
+            return
+        for fn in ("seed-av-stella-avatar.webp", "seed-av-elara-avatar.webp", "seed-av-xrocket-avatar.webp"):
+            c.execute("UPDATE pf_projects SET avatar='' WHERE avatar=?", (fn,))
+        c.execute("DELETE FROM pf_settings WHERE k='headline' AND v=?", ("Делаем продукты, которые хочется открывать",))
+        c.execute("UPDATE pf_partners SET label='' WHERE name='PGON'")
+        c.execute("INSERT INTO pf_settings(k,v) VALUES('clean_v1','1') ON CONFLICT(k) DO UPDATE SET v='1'")
+        c.commit()
 
 
 # ---------------------------------------------------------------- файлы
@@ -86,7 +100,7 @@ def _drop_file(fn):
 
 
 # ---------------------------------------------------------------- настройки
-DEFAULTS = {"headline": "Делаем продукты, которые хочется открывать",
+DEFAULTS = {"headline": "Работы Squled Studios",
             "subtitle": "Дизайн финтех-приложений, Telegram Mini Apps, айдентика, 3D и моушн. Работаем с криптокошельками, обменниками и игровыми проектами.",
             "contact_tg": "wesfwceo", "contact_email": "", "partners_title": "Сотрудничаем с крупным криптокошельком"}
 

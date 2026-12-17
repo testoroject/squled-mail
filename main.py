@@ -38,6 +38,7 @@ import pfui
 DOMAIN = os.environ.get("MAIL_DOMAIN", "squled.ru").strip()
 ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",") if a.strip()}
 SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "12"))
+USER_SESSION_DAYS = int(os.environ.get("USER_SESSION_DAYS", "30"))
 COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "auto").lower()  # auto | 1 | 0
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 OPERATOR = {
@@ -58,6 +59,8 @@ for _f in ROOT.glob("*.woff2"):
     STATIC[_f.name] = ("font/woff2", _f.read_bytes())
 for _f in ROOT.glob("*.png"):
     STATIC[_f.name] = ("image/png", _f.read_bytes())
+STATIC["sw.js"] = ("text/javascript; charset=utf-8", (ROOT / "sw.js").read_bytes())
+STATIC["manifest.webmanifest"] = ("application/manifest+json", ui.manifest().encode())
 STATIC["icon.svg"] = ("image/svg+xml", ui.logo(64).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1).encode())
 
 SESSIONS, LOCK = {}, threading.Lock()
@@ -67,9 +70,9 @@ ATTEMPTS = {}  # ip -> [timestamps]
 def new_session(email, password, name, admin_only=False):
     sid = secrets.token_urlsafe(32)
     with LOCK:
-        SESSIONS[sid] = {"email": email, "password": password, "name": name, "csrf": secrets.token_urlsafe(24),
+        SESSIONS[sid] = {"email": email, "password": "", "name": name, "csrf": secrets.token_urlsafe(24),
                          "is_admin": admin_only or email.lower() in ADMINS, "admin_only": admin_only,
-                         "exp": time.time() + SESSION_HOURS * 3600, "flash": None}
+                         "exp": time.time() + (SESSION_HOURS if admin_only else USER_SESSION_DAYS * 24) * 3600, "flash": None}
         mb.session_save(sid, SESSIONS[sid])
     return sid
 
@@ -224,6 +227,20 @@ class App(BaseHTTPRequestHandler):
         path, qs = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
         sid, s = self.session()
         try:
+            if path == "/sw.js":
+                ctype, data = STATIC["sw.js"]
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Service-Worker-Allowed", "/")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if path == "/manifest.webmanifest":
+                return self.static("manifest.webmanifest")
+            if path == "/offline":
+                return self.send_html(ui.offline_page())
             if path.startswith("/static/"):
                 return self.static(path[8:])
             if path == "/health":
@@ -333,7 +350,7 @@ class App(BaseHTTPRequestHandler):
         if u["isAdmin"]:
             SESSIONS[sid]["is_admin"] = True
             mb.session_save(sid, SESSIONS[sid])
-        return self.redirect("/", self.cookie(sid, SESSION_HOURS * 3600))
+        return self.redirect("/", self.cookie(sid, USER_SESSION_DAYS * 86400))
 
     def admin_login(self, method, s):
         if not ADMIN_PASSWORD:
@@ -354,24 +371,24 @@ class App(BaseHTTPRequestHandler):
 
     def counts(self, s):
         try:
-            return mb.folder_counts(s["email"], s["password"])
+            return mb.folder_counts(s["email"], s.get("password", ""))
         except Exception:
             return {}
 
     def folder(self, s, key, qs):
         page_n = max(1, int(qs.get("p", "1") or 1)) if str(qs.get("p", "1")).isdigit() else 1
         q = (qs.get("q") or "").strip()[:200]
-        items, total = mb.list_messages(s["email"], s["password"], key, page_n, 25, q)
+        items, total = mb.list_messages(s["email"], s.get("password", ""), key, page_n, 25, q)
         return self.send_html(ui.inbox_page(s, key, items, total, page_n, 25, self.counts(s), q, self.pop_flash(s)))
 
     def letter(self, s, key, uid):
         if key == "drafts":
             return self.redirect(f"/compose?draft={uid}")
-        m = mb.get_message(s["email"], s["password"], key, uid)
+        m = mb.get_message(s["email"], s.get("password", ""), key, uid)
         return self.send_html(ui.letter_page(s, key, m, self.pop_flash(s)))
 
     def action(self, s, key, uid, act):
-        e, p = s["email"], s["password"]
+        e, p = s["email"], s.get("password", "")
         if act == "star":
             mb.set_flag(e, p, key, uid, "\\Flagged", True)
         elif act == "unstar":
@@ -394,7 +411,7 @@ class App(BaseHTTPRequestHandler):
         return self.redirect(f"/m/{key}/{uid}")
 
     def attachment(self, s, key, uid, idx):
-        name, ctype, data = mb.get_attachment(s["email"], s["password"], key, uid, idx)
+        name, ctype, data = mb.get_attachment(s["email"], s.get("password", ""), key, uid, idx)
         safe = re.sub(r'[\r\n"]', "", name) or "file"
         self.send_response(200)
         self.send_header("Content-Type", "application/octet-stream")
@@ -414,7 +431,7 @@ class App(BaseHTTPRequestHandler):
         fwd = qs.get("fwd", "")
         if re.fullmatch(r"(" + FOLDER_RE + r"):\d+", fwd):
             key, uid = fwd.split(":")
-            m = mb.get_message(s["email"], s["password"], key, uid)
+            m = mb.get_message(s["email"], s.get("password", ""), key, uid)
             subject = m["subject"] if m["subject"].lower().startswith("fwd:") else "Fwd: " + m["subject"]
             text = m["text"] or mb.strip_html(m["html"] or "")
             body = f"\n\n---------- Пересланное письмо ----------\nОт: {m['from_name']} <{m['from_addr']}>\nДата: {m['date']}\nТема: {m['subject']}\n\n{text}"
@@ -429,7 +446,7 @@ class App(BaseHTTPRequestHandler):
             self.flash(s, "ok", "Черновик сохранён")
             return self.redirect("/f/drafts")
         try:
-            mb.send(s["email"], s["password"], s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
+            mb.send(s["email"], s.get("password", ""), s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
                     f.get("body", ""), files, f.get("in_reply_to", ""), f.get("references", ""),
                     f.get("greeting", ""), f.get("design") == "on")
         except mb.MailError as exc:

@@ -158,11 +158,81 @@ def copy_btn(value, label="Скопировано", size=14):
             f'{ic("copy", size, "currentColor", 1.8)}</button>')
 
 
+APP_HEAD = (
+    '<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">'
+    '<meta name="color-scheme" content="dark"><meta name="theme-color" content="#08080A">'
+    '<link rel="manifest" href="/manifest.webmanifest">'
+    '<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes">'
+    '<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">'
+    '<meta name="apple-mobile-web-app-title" content="Squled Mail">'
+    '<link rel="apple-touch-icon" href="/static/app-icon-180.png">'
+    '<link rel="apple-touch-startup-image" media="(device-width: 390px) and (device-height: 844px) and (-webkit-device-pixel-ratio: 3)" href="/static/splash-1170x2532.png">'
+    '<link rel="apple-touch-startup-image" media="(device-width: 393px) and (device-height: 852px) and (-webkit-device-pixel-ratio: 3)" href="/static/splash-1179x2556.png">'
+    '<link rel="apple-touch-startup-image" media="(device-width: 428px) and (device-height: 926px) and (-webkit-device-pixel-ratio: 3)" href="/static/splash-1284x2778.png">'
+)
+
+
+def manifest():
+    import json as _j
+    return _j.dumps({
+        "name": "Squled Mail", "short_name": "Squled Mail", "id": "/", "start_url": "/", "scope": "/",
+        "display": "standalone", "background_color": "#08080A", "theme_color": "#08080A", "lang": "ru",
+        "description": "Корпоративная почта Squled Studios",
+        "icons": [{"src": "/static/app-icon-192.png", "sizes": "192x192", "type": "image/png"},
+                  {"src": "/static/app-icon-512.png", "sizes": "512x512", "type": "image/png"},
+                  {"src": "/static/app-icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}],
+        "shortcuts": [{"name": "Написать письмо", "url": "/compose"}, {"name": "Отправленные", "url": "/f/sent"}],
+    }, ensure_ascii=False)
+
+
+def tabbar():
+    items = (("/", "inbox", "Входящие"), ("/f/sent", "send", "Отправл."), ("/compose", "pen", ""),
+             ("/f/drafts", "file", "Черновики"), ("/f/trash", "trash", "Корзина"))
+    out = []
+    for href, icon, label in items:
+        if href == "/compose":
+            out.append(f'<a class="tb-new" href="/compose" aria-label="Написать">{ic("pen", 21, "#fff", 2)}</a>')
+        else:
+            out.append(f'<a class="tb" href="{href}" data-tb="{href}">{ic(icon, 21)}<span>{label}</span></a>')
+    return f'<nav class="tabbar" aria-label="Разделы">{"".join(out)}</nav>'
+
+
+INSTALL_HINT = ('<div class="install" id="install" hidden><div class="install-ic"><img src="/static/app-icon-180.png" alt="" width="40" height="40"></div>'
+                '<div class="install-t"><b>Установи Squled Mail</b><span>Нажми «Поделиться» и выбери «На экран „Домой“»</span></div>'
+                '<button type="button" class="ib" id="install-x" aria-label="Закрыть">' + ic("x", 16) + '</button></div>')
+
+
 def page(title, body, cls=""):
-    return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
+    app = "tabbar" in body or 'class="auth"' in body
+    return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">{APP_HEAD}
 <title>{e(title)} · Squled Mail</title><link rel="icon" href="/static/icon.svg">{FONTS}
-<link rel="stylesheet" href="/static/style.css?v={CSS_V}"></head><body class="{cls}">{body}{footer()}<div class="toast" id="toast" role="status" aria-live="polite"></div>{COPY_JS}</body></html>"""
+<link rel="stylesheet" href="/static/style.css?v={CSS_V}"></head><body class="{cls}">{body}{footer()}{INSTALL_HINT if app else ''}<div class="toast" id="toast" role="status" aria-live="polite"></div>{COPY_JS}{APP_JS}</body></html>"""
+
+
+def offline_page():
+    return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">{APP_HEAD}<title>Нет сети · Squled Mail</title>
+<link rel="stylesheet" href="/static/style.css?v={CSS_V}"></head><body><main class="wrap"><div class="empty big" style="margin-top:22vh">
+<div class="empty-ic">{ic("wifi", 30, "#7C9CFF", 1.8)}</div><h3>Нет подключения</h3><p>Проверь интернет, письма загрузятся, как только сеть вернётся.</p>
+<div class="empty-cta"><button class="btn" onclick="location.reload()">{ic("refresh", 16, "#fff", 1.9)}Обновить</button></div></div></main></body></html>"""
+
+
+APP_JS = """<script>(function(){
+var sa=matchMedia('(display-mode: standalone)').matches||navigator.standalone===true;
+if(sa)document.documentElement.classList.add('standalone');
+if('serviceWorker' in navigator)addEventListener('load',function(){navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(function(){})});
+/* active tab */
+var path=location.pathname;document.querySelectorAll('[data-tb]').forEach(function(a){var h=a.getAttribute('data-tb');
+ if(h===path||(h==='/'&&(path==='/'||path.indexOf('/f/inbox')===0||path.indexOf('/m/inbox')===0))||(h!=='/'&&path.indexOf(h.replace('/f/','/m/'))===0))a.classList.add('on')});
+/* install hint: iPhone Safari, не в приложении */
+var ins=document.getElementById('install');var ios=/iPhone|iPad|iPod/.test(navigator.userAgent);
+if(ins&&ios&&!sa){try{if(!localStorage.getItem('sq_install_x'))ins.hidden=false}catch(_){ins.hidden=false}
+ document.getElementById('install-x').onclick=function(){ins.hidden=true;try{localStorage.setItem('sq_install_x','1')}catch(_){}}}
+/* pull to refresh в приложении */
+if(sa&&document.querySelector('.tabbar')){var y0=null,pull=0,ind=document.createElement('div');ind.className='ptr';ind.innerHTML='<i></i>';document.body.appendChild(ind);
+ addEventListener('touchstart',function(ev){if(scrollY<=0&&!document.querySelector('dialog[open]'))y0=ev.touches[0].clientY;else y0=null},{passive:true});
+ addEventListener('touchmove',function(ev){if(y0==null)return;pull=Math.max(0,Math.min(110,(ev.touches[0].clientY-y0)*.55));ind.style.transform='translate(-50%,'+(pull-50)+'px) rotate('+(pull*3)+'deg)';ind.style.opacity=Math.min(1,pull/60)},{passive:true});
+ addEventListener('touchend',function(){if(y0==null)return;if(pull>70){ind.classList.add('go');location.reload()}else{ind.style.transform='';ind.style.opacity=0}y0=null;pull=0},{passive:true})}
+})();</script>"""
 
 
 def footer():
@@ -198,7 +268,8 @@ def header(user, admin=False):
               f'<a class="btn" href="/compose">{ic("pen", 16, "#fff", 1.9)}<span class="hide-m">Написать</span></a>')
     right += (f'<form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{e(user["csrf"])}">'
               f'<button class="ib" title="Выйти">{ic("logout", 17)}</button></form>')
-    return f"""<header class="top"><div class="wrap"><div class="bar">
+    tb = "" if admin else tabbar()
+    return tb + f"""<header class="top"><div class="wrap"><div class="bar">
 <a class="brand" href="/">{logo(36)}<div><b>Squled <span>{'Admin' if admin else 'Mail'}</span></b><small>squled studios</small></div></a>
 <button type="button" class="acct" data-copy="{e(user['email'])}" data-copy-label="Адрес скопирован" title="Скопировать адрес"><div class="av me">{e(initials(name))}</div><span>{e(user['email'])}</span>{ic("copy", 14, "currentColor", 1.8)}</button>
 <div class="icons">{right}</div></div></div></header>"""

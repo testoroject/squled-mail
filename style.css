@@ -539,3 +539,46 @@ dialog.dlg.closing::backdrop{animation:fade .2s ease reverse forwards}
 .add-pt summary{display:inline-flex;align-items:center;gap:8px;margin-top:12px;padding:8px 14px;border-radius:16px;border:1px dashed var(--line2);color:var(--text2);cursor:pointer;list-style:none;font-size:13.5px}
 .add-pt summary::-webkit-details-marker{display:none}.add-pt[open] summary{margin-bottom:6px}
 @media (max-width:860px){.pt-row,.grid3,.pe-top{grid-template-columns:1fr}.pf-row{flex-wrap:wrap}.pr-cover{width:100%;height:140px}}
+/* =================== iPhone app (PWA) =================== */
+.tabbar{display:none}
+.install{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:60;display:flex;align-items:center;gap:12px;
+  padding:12px 12px 12px 14px;border:1px solid var(--line2);border-radius:18px;background:rgba(18,18,24,.92);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);
+  box-shadow:0 20px 50px -20px rgba(0,0,0,.8)}
+.install-ic img{display:block;border-radius:10px}
+.install-t{flex:1;min-width:0}.install-t b{display:block;font-size:14px}.install-t span{display:block;margin-top:2px;font-size:12.5px;color:var(--muted)}
+.ptr{position:fixed;left:50%;top:calc(env(safe-area-inset-top) + 8px);z-index:70;width:34px;height:34px;margin-left:0;border-radius:50%;
+  background:var(--card);border:1px solid var(--line2);opacity:0;transform:translate(-50%,-50px);pointer-events:none;display:grid;place-items:center}
+.ptr i{width:16px;height:16px;border:2px solid var(--blue2);border-right-color:transparent;border-radius:50%}
+.ptr.go i{animation:spin .7s linear infinite}
+@media (max-width:760px){
+  .tabbar{position:fixed;left:0;right:0;bottom:0;z-index:50;display:flex;align-items:flex-end;justify-content:space-around;
+    padding:6px 6px calc(6px + env(safe-area-inset-bottom));border-top:1px solid var(--line);background:rgba(8,8,10,.86);
+    backdrop-filter:blur(20px) saturate(1.4);-webkit-backdrop-filter:blur(20px) saturate(1.4)}
+  .tb{flex:1;display:flex;flex-direction:column;align-items:center;gap:3px;padding:6px 0 2px;color:var(--muted);font-size:10.5px;font-weight:500;-webkit-tap-highlight-color:transparent}
+  .tb svg{stroke:currentColor}
+  .tb.on{color:var(--text)}.tb.on svg{stroke:var(--blue2)}
+  .tb-new{flex:none;display:grid;place-items:center;width:50px;height:50px;margin:0 6px 4px;border-radius:16px;background:var(--blue);
+    box-shadow:0 10px 24px -8px rgba(18,66,210,.8);-webkit-tap-highlight-color:transparent;transition:transform .15s}
+  .tb-new:active{transform:scale(.92)}
+  body:has(.tabbar){padding-bottom:calc(74px + env(safe-area-inset-bottom))}
+  body:has(.tabbar) .site-foot{display:none}
+  body:has(.tabbar) .top .btn{display:none}
+  body:has(.tabbar) .install{bottom:calc(84px + env(safe-area-inset-bottom))}
+  input,textarea,select{font-size:16px!important}
+}
+/* в установленном приложении: учитываем вырез и статус-бар */
+.standalone .top{padding-top:env(safe-area-inset-top)}
+.standalone body{overscroll-behavior-y:none}
+.standalone .site-foot{display:none}
+.standalone .login-wrap,.standalone .login{padding-top:calc(env(safe-area-inset-top) + 20px)}
+.standalone a,.standalone button{-webkit-tap-highlight-color:transparent}
+.standalone{-webkit-user-select:none;user-select:none}
+.standalone input,.standalone textarea,.standalone .body,.standalone .letter,.standalone [contenteditable]{-webkit-user-select:text;user-select:text}
+@media (max-width:760px){
+  .auth .corner{display:none}
+  .standalone .auth{padding-top:calc(env(safe-area-inset-top) + 24px)}
+  .top .brand b{display:block}
+  .top .acct{display:flex;padding:0;border:0;background:none;margin-left:auto}
+  .top .acct>span,.top .acct>svg{display:none}
+  .top .acct .av{width:34px;height:34px}
+}

@@ -160,6 +160,12 @@ CREATE TABLE IF NOT EXISTS sendlog(day TEXT PRIMARY KEY, n INTEGER);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS sessions(sid TEXT PRIMARY KEY, data TEXT NOT NULL, exp INTEGER NOT NULL);
 """)
+        for r in c.execute("SELECT sid, data FROM sessions").fetchall():
+            d = _json.loads(r["data"])
+            if d.get("password"):
+                d["password"] = ""
+                c.execute("UPDATE sessions SET data=? WHERE sid=?", (_json.dumps(d), r["sid"]))
+        c.commit()
 
 
 def kv_get(k, default=None):
@@ -636,7 +642,7 @@ import json as _json
 
 
 def session_save(sid, data):
-    keep = {k: v for k, v in data.items() if k != "flash"}
+    keep = {k: v for k, v in data.items() if k not in ("flash", "password")}
     with _lock, closing(_db()) as c:
         c.execute("INSERT INTO sessions(sid,data,exp) VALUES(?,?,?) ON CONFLICT(sid) DO UPDATE SET data=excluded.data, exp=excluded.exp",
                   (hashlib.sha256(sid.encode()).hexdigest(), _json.dumps(keep), int(data["exp"])))

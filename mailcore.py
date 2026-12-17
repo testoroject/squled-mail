@@ -17,6 +17,7 @@ FOLDERS = [
     ("inbox", None, "INBOX", "Входящие"),
     ("sent", "\\Sent", "Sent", "Отправленные"),
     ("drafts", "\\Drafts", "Drafts", "Черновики"),
+    ("archive", "\\Archive", "Archive", "Архив"),
     ("spam", "\\Junk", "Spam", "Спам"),
     ("trash", "\\Trash", "Trash", "Корзина"),
 ]
@@ -157,6 +158,7 @@ CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY, user_id INTEGER NOT 
 CREATE INDEX IF NOT EXISTS ix_msg ON messages(user_id, folder, date DESC);
 CREATE TABLE IF NOT EXISTS sendlog(day TEXT PRIMARY KEY, n INTEGER);
 CREATE TABLE IF NOT EXISTS kv(k TEXT PRIMARY KEY, v TEXT);
+CREATE TABLE IF NOT EXISTS sessions(sid TEXT PRIMARY KEY, data TEXT NOT NULL, exp INTEGER NOT NULL);
 """)
 
 
@@ -277,10 +279,11 @@ def _store(user_id, folder, raw, seen=False):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(raw)
     with _lock, closing(_db()) as c:
-        c.execute("""INSERT INTO messages(user_id,folder,from_name,from_addr,to_name,subject,snippet,date,size,seen,attach,path)
+        cur = c.execute("""INSERT INTO messages(user_id,folder,from_name,from_addr,to_name,subject,snippet,date,size,seen,attach,path)
                      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",
                   (user_id, folder, name or addr, addr, to_name or to_addr, _dec(msg.get("Subject")) or "(без темы)",
                    _snippet(msg), int(dt.timestamp()), len(raw), int(seen), int(_has_attachments(msg)), rel))
+        return cur.lastrowid
 
 
 _local_delivery = threading.local()
@@ -555,3 +558,81 @@ def admin_attachment(msg_id, idx):
             return _dec(part.get_filename()), part.get_content_type(), part.get_payload(decode=True) or b""
         i += 1
     raise MailError("Вложение не найдено")
+
+
+# ---------------------------------------------------------------- черновики
+def _build(login, display_name, to, cc, subject, body, attachments=()):
+    sender = f"{local_part(login)}@{DOMAIN}"
+    m = EmailMessage()
+    m["From"] = formataddr((display_name or local_part(login), sender))
+    if to:
+        m["To"] = to
+    if cc:
+        m["Cc"] = cc
+    m["Subject"] = subject or "(без темы)"
+    m["Date"] = formatdate(localtime=True)
+    m["Message-ID"] = make_msgid(domain=DOMAIN)
+    m.set_content(body or "")
+    for fname, ctype, data in attachments:
+        maintype, _, subtype = (ctype or "application/octet-stream").partition("/")
+        m.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=fname)
+    return m
+
+
+def save_draft(login, display_name, to, cc, subject, body, attachments=(), draft_id=""):
+    uid = _uid_of(login)
+    raw = _build(login, display_name, to, cc, subject, body, attachments).as_bytes(policy=policy.SMTP)
+    if draft_id:
+        delete_message(login, draft_id, only_folder="drafts")
+    return _store(uid, "drafts", raw, seen=True)
+
+
+def delete_message(login, msg_id, only_folder=None):
+    try:
+        r = _row(login, msg_id)
+    except MailError:
+        return
+    if only_folder and r["folder"] != only_folder:
+        return
+    with _lock, closing(_db()) as c:
+        c.execute("DELETE FROM messages WHERE id=?", (r["id"],))
+    try:
+        (MSGS / r["path"]).unlink()
+    except OSError:
+        pass
+
+
+def get_draft(login, msg_id):
+    r = _row(login, msg_id)
+    if r["folder"] != "drafts":
+        raise MailError("Это не черновик")
+    msg = _load(r)
+    plain, rich = _text_of(msg)
+    return {"id": r["id"], "to": _dec(msg.get("To", "")), "cc": _dec(msg.get("Cc", "")),
+            "subject": "" if r["subject"] == "(без темы)" else r["subject"], "body": plain or strip_html(rich or "")}
+
+
+# ---------------------------------------------------------------- сессии (переживают перезапуск)
+import json as _json
+
+
+def session_save(sid, data):
+    keep = {k: v for k, v in data.items() if k != "flash"}
+    with _lock, closing(_db()) as c:
+        c.execute("INSERT INTO sessions(sid,data,exp) VALUES(?,?,?) ON CONFLICT(sid) DO UPDATE SET data=excluded.data, exp=excluded.exp",
+                  (hashlib.sha256(sid.encode()).hexdigest(), _json.dumps(keep), int(data["exp"])))
+
+
+def session_load(sid):
+    with closing(_db()) as c:
+        r = c.execute("SELECT data, exp FROM sessions WHERE sid=?", (hashlib.sha256(sid.encode()).hexdigest(),)).fetchone()
+    if not r or r["exp"] < time.time():
+        return None
+    d = _json.loads(r["data"])
+    d["flash"] = None
+    return d
+
+
+def session_drop(sid):
+    with _lock, closing(_db()) as c:
+        c.execute("DELETE FROM sessions WHERE sid=? OR exp<?", (hashlib.sha256(sid.encode()).hexdigest(), int(time.time())))

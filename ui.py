@@ -1,5 +1,5 @@
 """HTML-шаблоны Squled Mail. Всё пользовательское экранируется через e()."""
-import html
+import html, hashlib, pathlib, re as _re2
 from urllib.parse import quote
 from icons import ICONS, LOGO_PATH
 from mailcore import FOLDERS, LABELS
@@ -46,6 +46,7 @@ def size_fmt(n):
 
 
 FONTS = ""
+CSS_V = hashlib.md5((pathlib.Path(__file__).resolve().parent / "style.css").read_bytes()).hexdigest()[:8]
 
 COPY_JS = """<script>
 (function(){
@@ -62,8 +63,40 @@ COPY_JS = """<script>
     ev.preventDefault();ev.stopPropagation();sqCopy(el.getAttribute('data-copy'),el.getAttribute('data-copy-label')||'Скопировано');
     el.classList.add('done');setTimeout(function(){el.classList.remove('done')},1200);
   },true);
+  document.addEventListener('change',function(ev){
+    var i=ev.target;if(!i.matches||!i.matches('.filebtn input[type=file]'))return;
+    var l=i.parentNode.querySelector('.files-l'),n=i.files.length;if(!l)return;
+    if(!l.dataset.def)l.dataset.def=l.textContent;
+    l.textContent=n?(n===1?i.files[0].name:('Файлов: '+n)):l.dataset.def;i.parentNode.classList.toggle('has',n>0);
+  });
+  window.addEventListener('pageshow',function(){document.querySelectorAll('.btn.busy').forEach(function(b){b.disabled=false;b.classList.remove('busy')})});
+  document.addEventListener('submit',function(ev){var f=ev.target,b=ev.submitter;
+    if(f.method==='post'&&b&&b.classList.contains('btn')){setTimeout(function(){b.disabled=true;b.classList.add('busy')},0)}});
+  document.addEventListener('keydown',function(ev){
+    var a=document.activeElement,typing=a&&(/INPUT|TEXTAREA|SELECT/.test(a.tagName)||a.isContentEditable);
+    if(ev.key==='/'&&!typing&&!document.querySelector('dialog[open]')){var q=document.querySelector('.search input');if(q){ev.preventDefault();q.focus();q.select()}}
+    if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'&&a&&a.form&&a.form.method==='post'){ev.preventDefault();a.form.requestSubmit()}
+  });
 })();
 </script>"""
+
+
+def mail_html(h):
+    base = '<base target="_blank"><meta name="referrer" content="no-referrer">'
+    if _re2.search(r"(?i)<head[^>]*>", h):
+        return _re2.sub(r"(?i)(<head[^>]*>)", lambda m: m.group(1) + base, h, count=1)
+    return base + h
+
+
+def linkify(text):
+    out, pos = [], 0
+    for m in _re2.finditer(r"https?://[^\s<>\"']+[^\s<>\"'.,;:!?)\]]", text):
+        out.append(e(text[pos:m.start()]))
+        url = m.group(0)
+        out.append(f'<a href="{e(url)}" target="_blank" rel="noopener noreferrer nofollow">{e(url)}</a>')
+        pos = m.end()
+    out.append(e(text[pos:]))
+    return "".join(out)
 
 
 def copy_btn(value, label="Скопировано", size=14):
@@ -75,11 +108,11 @@ def page(title, body, cls=""):
     return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
 <title>{e(title)} · Squled Mail</title><link rel="icon" href="/static/icon.svg">{FONTS}
-<link rel="stylesheet" href="/static/style.css"></head><body class="{cls}">{body}{footer()}<div class="toast" id="toast" role="status" aria-live="polite"></div>{COPY_JS}</body></html>"""
+<link rel="stylesheet" href="/static/style.css?v={CSS_V}"></head><body class="{cls}">{body}{footer()}<div class="toast" id="toast" role="status" aria-live="polite"></div>{COPY_JS}</body></html>"""
 
 
 def footer():
-    return ('<footer class="foot"><div class="wrap"><span>© 2026 Squled Studios</span>'
+    return ('<footer class="site-foot"><div class="wrap"><span>© 2026 Squled Studios</span>'
             '<a href="/privacy">Политика конфиденциальности</a>'
             '<span class="dim">Сайт использует только технический cookie для входа. Аналитики и счётчиков нет.</span></div></footer>')
 
@@ -107,7 +140,7 @@ def header(user, admin=False):
 <button class="ib" title="Выйти">{ic("logout", 17)}</button></form></div></div></div></header>"""
     right = (f'<a class="ib hide-m" href="/admin" title="Админка">{ic("users", 17)}</a>' if user.get("is_admin") and not admin else "")
     right += (f'<a class="ib" href="/" title="Почта">{ic("mail", 17)}</a>' if admin else
-              f'<a class="ib hide-m" href="javascript:location.reload()" title="Обновить">{ic("refresh", 17)}</a>'
+              f'<button type="button" class="ib hide-m" onclick="location.reload()" title="Обновить">{ic("refresh", 17)}</button>'
               f'<a class="btn" href="/compose">{ic("pen", 16, "#fff", 1.9)}<span class="hide-m">Написать</span></a>')
     right += (f'<form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{e(user["csrf"])}">'
               f'<button class="ib" title="Выйти">{ic("logout", 17)}</button></form>')
@@ -138,7 +171,7 @@ def login_page(error="", email="", admin=False, domain="", admin_link=False):
 def tabs(active, counts, q=""):
     out = []
     for key, _, _, label in FOLDERS:
-        icon = {"inbox": "inbox", "sent": "send", "drafts": "file", "spam": "shield", "trash": "trash"}[key]
+        icon = {"inbox": "inbox", "sent": "send", "drafts": "file", "archive": "archive", "spam": "shield", "trash": "trash"}[key]
         on = key == active
         n = counts.get(key)
         badge = f'<span class="badge{" y" if key == "inbox" and not on else ""}">{n}</span>' if n else ""
@@ -165,8 +198,20 @@ def inbox_page(user, key, items, total, page_n, per_page, counts, q="", flash=No
 <span class="subj"><b>{e(m['subject'])}</b><i>{' — ' + e(m['snippet']) if m['snippet'] else ''}</i></span>
 <span class="meta">{icons}<time>{e(m['date'])}</time></span></a>""")
     if not rows:
-        rows = [f'<div class="empty">{ic("inbox", 34, "#2A2A36", 1.5)}<h3>{"Ничего не нашлось" if q else "Здесь пока пусто"}</h3>'
-                f'<div>{"Попробуй другой запрос" if q else "Новые письма появятся здесь"}</div></div>']
+        texts = {"inbox": ("Входящих пока нет", "Как только кто-то напишет на твой адрес, письмо появится здесь"),
+                 "sent": ("Ты ещё ничего не отправлял", "Отправленные письма будут лежать здесь"),
+                 "drafts": ("Черновиков нет", "Нажми «Сохранить черновик» в новом письме, чтобы дописать потом"),
+                 "archive": ("Архив пуст", "Убирай сюда письма, которые не нужны во входящих, но жалко удалять"),
+                 "spam": ("Спама нет", "Чисто, как надо"),
+                 "trash": ("Корзина пуста", "Удалённые письма попадают сюда")}
+        icon = {"inbox": "inbox", "sent": "send", "drafts": "file", "archive": "archive", "spam": "shield", "trash": "trash"}[key]
+        h3, sub = ("Ничего не нашлось", f"По запросу «{q}» писем нет") if q else texts[key]
+        cta = (f'<div class="empty-cta"><a class="btn ghost" href="/f/{key}">{ic("x", 15)}Сбросить поиск</a></div>' if q else
+               f'<div class="empty-cta"><a class="btn" href="/compose">{ic("pen", 15, "#fff", 1.9)}Написать письмо</a>'
+               f'<button type="button" class="btn ghost" data-copy="{e(user["email"])}" data-copy-label="Адрес скопирован">{ic("copy", 15)}Скопировать мой адрес</button></div>'
+               if key in ("inbox", "sent") else "")
+        rows = [f'<div class="empty big"><div class="empty-ic">{ic(icon, 26, "#7C9CFF", 1.6)}</div><h3>{e(h3)}</h3>'
+                f'<div>{e(sub)}</div>{cta}</div>']
     first = (page_n - 1) * per_page + (1 if total else 0)
     lastn = min(page_n * per_page, total)
     qs = f"&q={quote(q)}" if q else ""
@@ -174,7 +219,7 @@ def inbox_page(user, key, items, total, page_n, per_page, counts, q="", flash=No
     nxt = f'<a class="ib sm" href="/f/{key}?p={page_n+1}{qs}">{ic("right", 15)}</a>' if lastn < total else ""
     body = f"""{header(user)}<main class="wrap">{flash_html(flash)}{tabs(key, counts, q)}
 <div class="card">{''.join(rows)}</div>
-<div class="pager"><span>{first}–{lastn} из {total}</span><div>{prev}{nxt}</div></div></main>"""
+{f'<div class="pager"><span>{first}–{lastn} из {total}</span><div>{prev}{nxt}</div></div>' if total else '<div style="height:40px"></div>'}</main>"""
     return page(LABELS[key], body)
 
 
@@ -184,13 +229,16 @@ def letter_page(user, key, m, flash=None):
         f'<form method="post" action="/m/{key}/{e(m["uid"])}/{action}" class="inline"><input type="hidden" name="csrf" value="{csrf}">'
         f'<button title="{title}">{ic(icon, 17, color, 1.7, fill)}</button></form>')
     star = act("unstar", "star", "Убрать из важных", "#FFCC4D", "#FFCC4D") if m["flagged"] else act("star", "star", "В важные")
-    pill = (act("archive", "archive", "В архив") + act("unread", "mailopen", "Сделать непрочитанным") + star +
-            (act("delete", "trash", "В корзину") if key != "trash" else "") + '<span class="sep"></span>' +
+    first_act = act("restore", "inbox", "Вернуть во входящие") if key in ("archive", "trash", "spam") else (
+        act("archive", "archive", "В архив") if key != "sent" else "")
+    del_act = act("delete", "trash", "Удалить навсегда" if key == "trash" else "В корзину", "#FF6B6B" if key == "trash" else "#BBBFCC")
+    pill = (first_act + act("unread", "mailopen", "Сделать непрочитанным") + star + del_act + '<span class="sep"></span>' +
             f'<a href="/compose?fwd={key}:{e(m["uid"])}" title="Переслать">{ic("forward", 17)}</a>')
     if m["html"]:
-        body = f'<iframe class="htmlmail" sandbox="" referrerpolicy="no-referrer" srcdoc="{e(m["html"])}"></iframe>'
+        body = (f'<iframe class="htmlmail" sandbox="allow-popups allow-popups-to-escape-sandbox" referrerpolicy="no-referrer" '
+                f'srcdoc="{e(mail_html(m["html"]))}"></iframe>')
     else:
-        body = f'<div class="body">{e(m["text"] or "")}</div>'
+        body = f'<div class="body">{linkify(m["text"] or "")}</div>'
     atts = "".join(
         f'<a class="att" href="/a/{key}/{e(m["uid"])}/{a["idx"]}"><div class="ext">{e((a["name"].rsplit(".",1)[-1] if "." in a["name"] else "FILE")[:4].upper())}</div>'
         f'<div class="nm">{e(a["name"])}<small>{size_fmt(a["size"])}</small></div>{ic("download", 16, "#8C90A0")}</a>' for a in m["attachments"])
@@ -202,7 +250,7 @@ def letter_page(user, key, m, flash=None):
 <input type="hidden" name="references" value="{e(m['references'])}"><input type="hidden" name="back" value="/m/{key}/{e(m['uid'])}">
 <div style="display:flex;align-items:center;gap:10px;margin:0 0 10px 4px">{ic("reply", 16, "#7C9CFF")}<span class="t2">Ответ для <b style="color:var(--text);font-weight:500">{e(m['from_name'])}</b></span></div>
 <textarea name="body" placeholder="Напиши ответ…" required></textarea>
-<div class="foot"><span class="btn ghost filebtn">{ic("clip", 16)}Файлы<input type="file" name="files" multiple></span>
+<div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Файлы</span><input type="file" name="files" multiple></label>
 <div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span><button class="btn">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form>"""
     label_chip = f'<span class="chip"><i></i>{e(LABELS[key])}</span>'
     if m["attachments"]:
@@ -212,26 +260,28 @@ def letter_page(user, key, m, flash=None):
 <article class="card letter"><h1>{e(m['subject'])}</h1><div class="chips">{label_chip}</div>
 <div class="sender">{avatar(m['from_name'], m['from_addr'])}<div class="who"><b>{e(m['from_name'])}</b><button type="button" class="addr-cp mono" data-copy="{e(m['from_addr'])}" data-copy-label="Адрес скопирован" title="Скопировать">{e(m['from_addr'])}{ic("copy", 12, "currentColor", 1.8)}</button>
 <div class="to">кому: {e(to or user['email'])}</div></div><div class="mono muted" style="font-size:12.5px;text-align:right">{e(m['date'])}</div></div>
-{body}{f'<div class="atts">{atts}</div>' if atts else ''}{reply if key not in ("sent", "drafts") else ''}</article><div style="height:50px"></div></main>
-<script>document.addEventListener('keydown',function(ev){{if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'){{var f=document.activeElement&&document.activeElement.form;if(f)f.requestSubmit();}}}});</script>"""
+{body}{f'<div class="atts">{atts}</div>' if atts else ''}{reply if key not in ("sent", "drafts") else ''}</article><div style="height:50px"></div></main>"""
     return page(m["subject"], body_html)
 
 
-def compose_page(user, to="", subject="", body="", flash=None):
+def compose_page(user, to="", subject="", body="", flash=None, cc="", draft_id=""):
     csrf = e(user["csrf"])
+    title = "Черновик" if draft_id else "Новое письмо"
     html_ = f"""{header(user)}<main class="wrap">{flash_html(flash)}
-<div class="toolbar"><a class="btn ghost" href="/">{ic("back", 16)}Входящие</a><div class="spacer"></div></div>
-<form class="card" method="post" action="/send" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{csrf}">
-<div class="field" style="height:64px"><b style="font-size:17px;font-weight:600">Новое письмо</b></div>
-<div class="field"><label>От</label><input value="{e(user.get('name') or '')} <{e(user['email'])}>" disabled></div>
-<div class="field"><label>Кому</label><input name="to" value="{e(to)}" placeholder="name@example.com, ещё@адрес.ru" required autofocus></div>
-<div class="field"><label>Копия</label><input name="cc" placeholder="необязательно"></div>
-<div class="field"><label>Тема</label><input name="subject" value="{e(subject)}" placeholder="О чём письмо"></div>
+<div class="toolbar"><a class="btn ghost" href="/f/{'drafts' if draft_id else 'inbox'}">{ic("back", 16)}{'Черновики' if draft_id else 'Входящие'}</a><div class="spacer"></div></div>
+<form class="card compose" method="post" action="/send" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{csrf}">
+<input type="hidden" name="draft_id" value="{e(draft_id)}">
+<div class="field head"><b>{title}</b>{'<span class="tag">черновик</span>' if draft_id else ''}</div>
+<div class="field"><label>От</label><div class="from-v">{e(user.get('name') or '')} <span class="mono dim">&lt;{e(user['email'])}&gt;</span></div></div>
+<div class="field"><label>Кому</label><input name="to" value="{e(to)}" placeholder="name@example.com, ещё@адрес.ru" required {'' if to else 'autofocus'} autocomplete="email" spellcheck="false"></div>
+<div class="field"><label>Копия</label><input name="cc" value="{e(cc)}" placeholder="необязательно" spellcheck="false"></div>
+<div class="field"><label>Тема</label><input name="subject" value="{e(subject)}" placeholder="О чём письмо" {'autofocus' if to and not subject else ''}></div>
 <textarea name="body" placeholder="Текст письма…">{e(body)}</textarea>
-<div class="foot"><span class="btn ghost filebtn">{ic("clip", 16)}Прикрепить<input type="file" name="files" multiple></span>
-<div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span><button class="btn">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form></main>
-<script>document.addEventListener('keydown',function(ev){{if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'){{var f=document.querySelector('form.card');if(f)f.requestSubmit();}}}});</script>"""
-    return page("Новое письмо", html_)
+<div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Прикрепить</span><input type="file" name="files" multiple></label>
+<div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span>
+<button class="btn ghost" name="action" value="draft" formnovalidate>{ic("file", 15)}<span class="hide-m">Сохранить черновик</span></button>
+<button class="btn" name="action" value="send">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form></main>"""
+    return page(title, html_)
 
 
 def admin_page(user, users, domain, configured, flash=None, suggested_pw="", stats=None, ustats=None):
@@ -401,7 +451,7 @@ function openMsg(id){var V=$('#bx-view');V.innerHTML='<div class="loading">От�
   var sd=el('div','sender');sd.appendChild(av(m.from_name,m.from_addr));var w=el('div','who');w.appendChild(el('b',null,m.from_name));
   var ad=el('button','addr-cp mono',m.from_addr);ad.type='button';ad.setAttribute('data-copy',m.from_addr);ad.setAttribute('data-copy-label','Адрес скопирован');ad.insertAdjacentHTML('beforeend',ICON.copy);w.appendChild(ad);
   var to=m.to.concat(m.cc);w.appendChild(el('div','to','кому: '+to.join(', ')));sd.appendChild(w);sd.appendChild(el('div','mono muted dt',m.date));V.appendChild(sd);
-  if(m.html){var f=el('iframe','htmlmail');f.setAttribute('sandbox','');f.setAttribute('referrerpolicy','no-referrer');f.srcdoc=m.html;V.appendChild(f)}
+  if(m.html){var f=el('iframe','htmlmail');f.setAttribute('sandbox','allow-popups allow-popups-to-escape-sandbox');f.setAttribute('referrerpolicy','no-referrer');f.srcdoc='<base target="_blank"><meta name="referrer" content="no-referrer">'+m.html;V.appendChild(f)}
   else V.appendChild(el('div','body',m.text||''));
   if(m.attachments.length){var as=el('div','atts');m.attachments.forEach(function(a){var x=el('a','att');x.href='/admin/att/'+m.id+'/'+a.idx;
    var ext=(a.name.indexOf('.')>-1?a.name.split('.').pop():'FILE').slice(0,4).toUpperCase();x.appendChild(el('div','ext',ext));

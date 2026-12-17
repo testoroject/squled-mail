@@ -27,6 +27,7 @@ from urllib.parse import urlparse, parse_qs, quote
 
 import mailcore as mb
 mb.init()
+FOLDER_RE = "|".join(mb.LABELS)
 INBOUND_SECRET = os.environ.get("INBOUND_SECRET", "")
 import ui
 
@@ -61,6 +62,7 @@ def new_session(email, password, name, admin_only=False):
         SESSIONS[sid] = {"email": email, "password": password, "name": name, "csrf": secrets.token_urlsafe(24),
                          "is_admin": admin_only or email.lower() in ADMINS, "admin_only": admin_only,
                          "exp": time.time() + SESSION_HOURS * 3600, "flash": None}
+        mb.session_save(sid, SESSIONS[sid])
     return sid
 
 
@@ -104,8 +106,22 @@ class App(BaseHTTPRequestHandler):
             return None, None
         with LOCK:
             s = SESSIONS.get(sid)
-            if s and s["exp"] < time.time():
+        if s is None:
+            s = mb.session_load(sid)
+            if s:
+                with LOCK:
+                    SESSIONS[sid] = s
+        if s and s["exp"] < time.time():
+            with LOCK:
                 SESSIONS.pop(sid, None)
+            mb.session_drop(sid)
+            s = None
+        if s and not s.get("admin_only"):
+            u = mb.get_user(mb.local_part(s["email"]) or "")
+            if not u or not u["enabled"]:
+                with LOCK:
+                    SESSIONS.pop(sid, None)
+                mb.session_drop(sid)
                 s = None
         return sid, s
 
@@ -219,19 +235,20 @@ class App(BaseHTTPRequestHandler):
             if path == "/logout" and method == "POST":
                 with LOCK:
                     SESSIONS.pop(sid, None)
-                return self.redirect("/login", self.cookie("", 0))
+                mb.session_drop(sid)
+                return self.redirect("/admin/login" if s.get("admin_only") else "/login", self.cookie("", 0))
             if path == "/":
                 return self.redirect("/f/inbox")
-            m = re.fullmatch(r"/f/(inbox|sent|drafts|spam|trash)", path)
+            m = re.fullmatch(r"/f/(" + FOLDER_RE + r")", path)
             if m:
                 return self.folder(s, m.group(1), qs)
-            m = re.fullmatch(r"/m/(inbox|sent|drafts|spam|trash)/(\d+)", path)
+            m = re.fullmatch(r"/m/(" + FOLDER_RE + r")/(\d+)", path)
             if m:
                 return self.letter(s, m.group(1), m.group(2))
-            m = re.fullmatch(r"/m/(inbox|sent|drafts|spam|trash)/(\d+)/(star|unstar|unread|delete|archive)", path)
+            m = re.fullmatch(r"/m/(" + FOLDER_RE + r")/(\d+)/(star|unstar|unread|delete|archive|restore)", path)
             if m and method == "POST":
                 return self.action(s, *m.groups())
-            m = re.fullmatch(r"/a/(inbox|sent|drafts|spam|trash)/(\d+)/(\d+)", path)
+            m = re.fullmatch(r"/a/(" + FOLDER_RE + r")/(\d+)/(\d+)", path)
             if m:
                 return self.attachment(s, m.group(1), m.group(2), int(m.group(3)))
             if path == "/compose":
@@ -285,6 +302,7 @@ class App(BaseHTTPRequestHandler):
         sid = new_session(u["email"], "", u["displayName"])
         if u["isAdmin"]:
             SESSIONS[sid]["is_admin"] = True
+            mb.session_save(sid, SESSIONS[sid])
         return self.redirect("/", self.cookie(sid, SESSION_HOURS * 3600))
 
     def admin_login(self, method, s):
@@ -317,6 +335,8 @@ class App(BaseHTTPRequestHandler):
         return self.send_html(ui.inbox_page(s, key, items, total, page_n, 25, self.counts(s), q, self.pop_flash(s)))
 
     def letter(self, s, key, uid):
+        if key == "drafts":
+            return self.redirect(f"/compose?draft={uid}")
         m = mb.get_message(s["email"], s["password"], key, uid)
         return self.send_html(ui.letter_page(s, key, m, self.pop_flash(s)))
 
@@ -334,11 +354,12 @@ class App(BaseHTTPRequestHandler):
             self.flash(s, "ok", "Письмо в корзине")
             return self.redirect(f"/f/{key}")
         elif act == "archive":
-            try:
-                mb.move_to(e, p, key, uid, "archive")
-            except Exception:
-                mb.set_flag(e, p, key, uid, "\\Seen", True)
-            self.flash(s, "ok", "Готово")
+            mb.move_to(e, p, key, uid, "archive")
+            self.flash(s, "ok", "Письмо в архиве")
+            return self.redirect(f"/f/{key}")
+        elif act == "restore":
+            mb.move_to(e, p, key, uid, "inbox")
+            self.flash(s, "ok", "Письмо вернулось во входящие")
             return self.redirect(f"/f/{key}")
         return self.redirect(f"/m/{key}/{uid}")
 
@@ -354,18 +375,27 @@ class App(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def compose(self, s, qs):
-        to, subject, body = qs.get("to", ""), "", ""
+        to, subject, body, cc, draft_id = qs.get("to", ""), "", "", "", ""
+        if (qs.get("draft") or "").isdigit():
+            d = mb.get_draft(s["email"], qs["draft"])
+            to, cc, subject, body, draft_id = d["to"], d["cc"], d["subject"], d["body"], str(d["id"])
         fwd = qs.get("fwd", "")
-        if re.fullmatch(r"(inbox|sent|drafts|spam|trash):\d+", fwd):
+        if re.fullmatch(r"(" + FOLDER_RE + r"):\d+", fwd):
             key, uid = fwd.split(":")
             m = mb.get_message(s["email"], s["password"], key, uid)
             subject = m["subject"] if m["subject"].lower().startswith("fwd:") else "Fwd: " + m["subject"]
             text = m["text"] or mb.strip_html(m["html"] or "")
             body = f"\n\n---------- Пересланное письмо ----------\nОт: {m['from_name']} <{m['from_addr']}>\nДата: {m['date']}\nТема: {m['subject']}\n\n{text}"
-        return self.send_html(ui.compose_page(s, to, subject, body, self.pop_flash(s)))
+        return self.send_html(ui.compose_page(s, to, subject, body, self.pop_flash(s), cc, draft_id))
 
     def send_mail(self, s, f, files):
         back = f.get("back") if (f.get("back") or "").startswith("/m/") else "/f/sent"
+        draft_id = f.get("draft_id", "") if (f.get("draft_id") or "").isdigit() else ""
+        if f.get("action") == "draft":
+            mb.save_draft(s["email"], s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
+                          f.get("body", ""), files, draft_id)
+            self.flash(s, "ok", "Черновик сохранён")
+            return self.redirect("/f/drafts")
         try:
             mb.send(s["email"], s["password"], s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
                     f.get("body", ""), files, f.get("in_reply_to", ""), f.get("references", ""))
@@ -373,7 +403,10 @@ class App(BaseHTTPRequestHandler):
             if back.startswith("/m/"):
                 self.flash(s, "err", str(exc))
                 return self.redirect(back)
-            return self.send_html(ui.compose_page(s, f.get("to", ""), f.get("subject", ""), f.get("body", ""), ("err", str(exc))))
+            return self.send_html(ui.compose_page(s, f.get("to", ""), f.get("subject", ""), f.get("body", ""), ("err", str(exc)),
+                                                  f.get("cc", ""), draft_id))
+        if draft_id:
+            mb.delete_message(s["email"], draft_id, only_folder="drafts")
         self.flash(s, "ok", "Письмо отправлено")
         return self.redirect(back if back.startswith("/m/") else "/f/inbox")
 

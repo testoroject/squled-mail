@@ -1,0 +1,374 @@
+"""Squled Mail — веб-почта и админка поверх Яндекс 360.
+Запуск: python main.py  (порт берётся из SERVER_PORT / PORT, по умолчанию 8080).
+Без внешних зависимостей: только стандартная библиотека Python 3.9+.
+"""
+import os, pathlib, sys
+
+ROOT = pathlib.Path(__file__).resolve().parent
+
+
+def _load_env():
+    p = ROOT / ".env"
+    if p.exists():
+        for line in p.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
+_load_env()
+sys.path.insert(0, str(ROOT))
+
+import email.parser, email.policy, hmac, http.cookies, json, re, secrets, string, threading, time, traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs, quote
+
+import mailcore as mb
+import ui
+import y360
+
+DOMAIN = os.environ.get("MAIL_DOMAIN", "squled.ru").strip()
+ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",") if a.strip()}
+SESSION_HOURS = int(os.environ.get("SESSION_HOURS", "12"))
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "1") == "1"
+MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "20")) * 1024 * 1024
+STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes())}
+STATIC["icon.svg"] = ("image/svg+xml", ui.logo(64).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1).encode())
+
+SESSIONS, LOCK = {}, threading.Lock()
+ATTEMPTS = {}  # ip -> [timestamps]
+
+
+def new_session(email, password, name):
+    sid = secrets.token_urlsafe(32)
+    with LOCK:
+        SESSIONS[sid] = {"email": email, "password": password, "name": name, "csrf": secrets.token_urlsafe(24),
+                         "is_admin": email.lower() in ADMINS, "exp": time.time() + SESSION_HOURS * 3600, "flash": None}
+    return sid
+
+
+def too_many(ip):
+    now = time.time()
+    with LOCK:
+        hits = [t for t in ATTEMPTS.get(ip, []) if now - t < 600]
+        ATTEMPTS[ip] = hits
+        return len(hits) >= 8
+
+
+def note_fail(ip):
+    with LOCK:
+        ATTEMPTS.setdefault(ip, []).append(time.time())
+
+
+def gen_password(n=14):
+    alphabet = string.ascii_letters + string.digits
+    while True:
+        pw = "".join(secrets.choice(alphabet) for _ in range(n - 2)) + secrets.choice("!#%*+-") + secrets.choice(string.digits)
+        if any(c.islower() for c in pw) and any(c.isupper() for c in pw):
+            return pw
+
+
+class App(BaseHTTPRequestHandler):
+    server_version = "SquledMail"
+    sys_version = ""
+
+    # ---------- helpers ----------
+    def log_message(self, fmt, *args):
+        sys.stderr.write("%s %s\n" % (self.client_ip(), fmt % args))
+
+    def client_ip(self):
+        fwd = self.headers.get("CF-Connecting-IP") or self.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+        return fwd or self.client_address[0]
+
+    def session(self):
+        c = http.cookies.SimpleCookie(self.headers.get("Cookie", ""))
+        sid = c["sq_sid"].value if "sq_sid" in c else None
+        if not sid:
+            return None, None
+        with LOCK:
+            s = SESSIONS.get(sid)
+            if s and s["exp"] < time.time():
+                SESSIONS.pop(sid, None)
+                s = None
+        return sid, s
+
+    def send_html(self, html, status=200, headers=None):
+        data = html.encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.security_headers()
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(data)
+
+    def security_headers(self):
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Security-Policy",
+                         "default-src 'self'; img-src * data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+                         "font-src https://fonts.gstatic.com; script-src 'self' 'unsafe-inline'; frame-src 'self' about:; "
+                         "form-action 'self'; base-uri 'none'; object-src 'none'")
+
+    def redirect(self, to, cookie=None):
+        self.send_response(303)
+        self.send_header("Location", to)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
+        self.security_headers()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def cookie(self, sid, max_age):
+        secure = "; Secure" if COOKIE_SECURE else ""
+        return f"sq_sid={sid}; Path=/; HttpOnly; SameSite=Lax; Max-Age={max_age}{secure}"
+
+    def read_form(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length > MAX_UPLOAD + 1024 * 1024:
+            raise mb.MailError(f"Слишком большие файлы (максимум {MAX_UPLOAD // 1024 // 1024} МБ)")
+        raw = self.rfile.read(length) if length else b""
+        ctype = self.headers.get("Content-Type", "")
+        fields, files = {}, []
+        if ctype.startswith("multipart/form-data"):
+            msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
+                b"Content-Type: " + ctype.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
+            for part in msg.iter_parts():
+                name = part.get_param("name", header="content-disposition")
+                fname = part.get_filename()
+                payload = part.get_payload(decode=True) or b""
+                if fname:
+                    if payload:
+                        files.append((fname, part.get_content_type(), payload))
+                elif name:
+                    fields[name] = payload.decode("utf-8", "replace")
+        else:
+            for k, v in parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True).items():
+                fields[k] = v[0]
+        return fields, files
+
+    def flash(self, s, kind, text):
+        if s:
+            s["flash"] = (kind, text)
+
+    def pop_flash(self, s):
+        f = s.get("flash") if s else None
+        if s:
+            s["flash"] = None
+        return f
+
+    # ---------- routing ----------
+    def do_GET(self):
+        self.route("GET")
+
+    def do_POST(self):
+        self.route("POST")
+
+    def route(self, method):
+        url = urlparse(self.path)
+        path, qs = url.path, {k: v[0] for k, v in parse_qs(url.query).items()}
+        sid, s = self.session()
+        try:
+            if path.startswith("/static/"):
+                return self.static(path[8:])
+            if path == "/health":
+                return self.send_html("ok")
+            if path == "/login":
+                return self.login(method, s)
+            if not s:
+                return self.redirect("/login")
+            if method == "POST":
+                fields, files = self.read_form()
+                if not hmac.compare_digest(fields.get("csrf", ""), s["csrf"]):
+                    return self.send_html(ui.error_page(s, "Сессия устарела, обнови страницу"), 403)
+            else:
+                fields, files = {}, []
+            if path == "/logout" and method == "POST":
+                with LOCK:
+                    SESSIONS.pop(sid, None)
+                return self.redirect("/login", self.cookie("", 0))
+            if path == "/":
+                return self.redirect("/f/inbox")
+            m = re.fullmatch(r"/f/(inbox|sent|drafts|spam|trash)", path)
+            if m:
+                return self.folder(s, m.group(1), qs)
+            m = re.fullmatch(r"/m/(inbox|sent|drafts|spam|trash)/(\d+)", path)
+            if m:
+                return self.letter(s, m.group(1), m.group(2))
+            m = re.fullmatch(r"/m/(inbox|sent|drafts|spam|trash)/(\d+)/(star|unstar|unread|delete|archive)", path)
+            if m and method == "POST":
+                return self.action(s, *m.groups())
+            m = re.fullmatch(r"/a/(inbox|sent|drafts|spam|trash)/(\d+)/(\d+)", path)
+            if m:
+                return self.attachment(s, m.group(1), m.group(2), int(m.group(3)))
+            if path == "/compose":
+                return self.compose(s, qs)
+            if path == "/send" and method == "POST":
+                return self.send_mail(s, fields, files)
+            if path.startswith("/admin"):
+                if not s["is_admin"]:
+                    return self.send_html(ui.error_page(s, "Админка доступна только администраторам"), 403)
+                return self.admin(s, path, method, fields)
+            return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
+        except mb.MailError as exc:
+            return self.send_html(ui.error_page(s, str(exc)), 502)
+        except Exception:
+            traceback.print_exc()
+            return self.send_html(ui.error_page(s, "Что-то пошло не так. Попробуй ещё раз."), 500)
+
+    # ---------- pages ----------
+    def static(self, name):
+        if name not in STATIC:
+            self.send_response(404)
+            self.end_headers()
+            return
+        ctype, data = STATIC[name]
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def login(self, method, s):
+        if s and method == "GET":
+            return self.redirect("/")
+        if method == "GET":
+            return self.send_html(ui.login_page(domain=DOMAIN))
+        ip = self.client_ip()
+        fields, _ = self.read_form()
+        email_ = (fields.get("email") or "").strip().lower()
+        if email_ and "@" not in email_:
+            email_ += "@" + DOMAIN
+        if too_many(ip):
+            return self.send_html(ui.login_page("Слишком много попыток. Подожди 10 минут.", email_, domain=DOMAIN), 429)
+        try:
+            mb.check_login(email_, fields.get("password", ""))
+        except mb.MailError as exc:
+            note_fail(ip)
+            return self.send_html(ui.login_page(str(exc), email_, domain=DOMAIN), 401)
+        name = email_.split("@")[0]
+        sid = new_session(email_, fields.get("password", ""), name)
+        return self.redirect("/", self.cookie(sid, SESSION_HOURS * 3600))
+
+    def counts(self, s):
+        try:
+            return mb.folder_counts(s["email"], s["password"])
+        except Exception:
+            return {}
+
+    def folder(self, s, key, qs):
+        page_n = max(1, int(qs.get("p", "1") or 1)) if str(qs.get("p", "1")).isdigit() else 1
+        q = (qs.get("q") or "").strip()[:200]
+        items, total = mb.list_messages(s["email"], s["password"], key, page_n, 25, q)
+        return self.send_html(ui.inbox_page(s, key, items, total, page_n, 25, self.counts(s), q, self.pop_flash(s)))
+
+    def letter(self, s, key, uid):
+        m = mb.get_message(s["email"], s["password"], key, uid)
+        return self.send_html(ui.letter_page(s, key, m, self.pop_flash(s)))
+
+    def action(self, s, key, uid, act):
+        e, p = s["email"], s["password"]
+        if act == "star":
+            mb.set_flag(e, p, key, uid, "\\Flagged", True)
+        elif act == "unstar":
+            mb.set_flag(e, p, key, uid, "\\Flagged", False)
+        elif act == "unread":
+            mb.set_flag(e, p, key, uid, "\\Seen", False)
+            return self.redirect(f"/f/{key}")
+        elif act == "delete":
+            mb.move_to(e, p, key, uid, "trash")
+            self.flash(s, "ok", "Письмо в корзине")
+            return self.redirect(f"/f/{key}")
+        elif act == "archive":
+            try:
+                mb.move_to(e, p, key, uid, "archive")
+            except Exception:
+                mb.set_flag(e, p, key, uid, "\\Seen", True)
+            self.flash(s, "ok", "Готово")
+            return self.redirect(f"/f/{key}")
+        return self.redirect(f"/m/{key}/{uid}")
+
+    def attachment(self, s, key, uid, idx):
+        name, ctype, data = mb.get_attachment(s["email"], s["password"], key, uid, idx)
+        safe = re.sub(r'[\r\n"]', "", name) or "file"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(safe)}")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def compose(self, s, qs):
+        to, subject, body = qs.get("to", ""), "", ""
+        fwd = qs.get("fwd", "")
+        if re.fullmatch(r"(inbox|sent|drafts|spam|trash):\d+", fwd):
+            key, uid = fwd.split(":")
+            m = mb.get_message(s["email"], s["password"], key, uid)
+            subject = m["subject"] if m["subject"].lower().startswith("fwd:") else "Fwd: " + m["subject"]
+            text = m["text"] or mb.strip_html(m["html"] or "")
+            body = f"\n\n---------- Пересланное письмо ----------\nОт: {m['from_name']} <{m['from_addr']}>\nДата: {m['date']}\nТема: {m['subject']}\n\n{text}"
+        return self.send_html(ui.compose_page(s, to, subject, body, self.pop_flash(s)))
+
+    def send_mail(self, s, f, files):
+        back = f.get("back") if (f.get("back") or "").startswith("/m/") else "/f/sent"
+        try:
+            mb.send(s["email"], s["password"], s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
+                    f.get("body", ""), files, f.get("in_reply_to", ""), f.get("references", ""))
+        except mb.MailError as exc:
+            if back.startswith("/m/"):
+                self.flash(s, "err", str(exc))
+                return self.redirect(back)
+            return self.send_html(ui.compose_page(s, f.get("to", ""), f.get("subject", ""), f.get("body", ""), ("err", str(exc))))
+        self.flash(s, "ok", "Письмо отправлено")
+        return self.redirect(back if back.startswith("/m/") else "/f/inbox")
+
+    def admin(self, s, path, method, f):
+        flash = self.pop_flash(s)
+        if path == "/admin/create" and method == "POST":
+            nick = (f.get("nickname") or "").strip().lower()
+            if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,39}", nick):
+                flash = ("err", "Адрес: только латиница, цифры, точка, дефис")
+            elif len(f.get("password", "")) < 10:
+                flash = ("err", "Пароль минимум 10 символов")
+            else:
+                try:
+                    y360.create_user(nick, f.get("first", "").strip(), f.get("last", "").strip(), f["password"], f.get("position", "").strip())
+                    self.flash(s, "ok", f"Ящик {nick}@{DOMAIN} создан. Пароль: {f['password']} (передай сотруднику и не храни в чатах)")
+                    return self.redirect("/admin")
+                except y360.ApiError as exc:
+                    flash = ("err", str(exc))
+        elif path == "/admin/toggle" and method == "POST":
+            try:
+                y360.set_enabled(f.get("uid", ""), f.get("on") == "1")
+                self.flash(s, "ok", "Статус обновлён")
+                return self.redirect("/admin")
+            except y360.ApiError as exc:
+                flash = ("err", str(exc))
+        elif path != "/admin":
+            return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
+        users, ok = [], y360.configured()
+        if ok:
+            try:
+                users = y360.list_users()
+            except y360.ApiError as exc:
+                flash = flash or ("err", str(exc))
+        return self.send_html(ui.admin_page(s, users, DOMAIN, ok, flash, gen_password()))
+
+
+def main():
+    port = int(os.environ.get("SERVER_PORT") or os.environ.get("PORT") or 8080)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), App)
+    srv.daemon_threads = True
+    print(f"Squled Mail запущен на порту {port} (домен {DOMAIN})", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

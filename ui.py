@@ -1,0 +1,228 @@
+"""HTML-шаблоны Squled Mail. Всё пользовательское экранируется через e()."""
+import html
+from urllib.parse import quote
+from icons import ICONS, LOGO_PATH
+from mailcore import FOLDERS, LABELS
+
+AV_COLORS = ["#8FB0FF", "#FFD66B", "#C3B1FF", "#8FE3C8", "#FFB89A", "#FF9EC4", "#B9BCC8"]
+
+
+def e(v):
+    return html.escape("" if v is None else str(v), quote=True)
+
+
+def ic(name, size=18, color="#BBBFCC", width=1.7, fill="none"):
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 24 24" fill="{fill}" stroke="{color}" '
+            f'stroke-width="{width}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{ICONS[name]}</svg>')
+
+
+def logo(size=40):
+    return (f'<svg width="{size}" height="{size}" viewBox="0 0 40 40" aria-label="Squled"><rect width="40" height="40" rx="12" fill="#1242D2"/>'
+            f'<path d="{LOGO_PATH}" fill="#fff" transform="translate(9 9) scale(.22)"/></svg>')
+
+
+def mark():
+    return f'<svg class="mark" viewBox="0 0 100 100" aria-hidden="true"><path d="{LOGO_PATH}" fill="#1242D2"/></svg>'
+
+
+def initials(name):
+    parts = [p for p in (name or "?").replace("@", " ").replace(".", " ").split() if p]
+    return ("".join(p[0] for p in parts[:2]) or "?").upper()
+
+
+def avatar(name, seed=""):
+    c = AV_COLORS[sum(map(ord, seed or name or "?")) % len(AV_COLORS)]
+    return f'<div class="av" style="background:{c}">{e(initials(name))}</div>'
+
+
+def size_fmt(n):
+    for unit in ("Б", "КБ", "МБ", "ГБ"):
+        if n < 1024 or unit == "ГБ":
+            return f"{n:.0f} {unit}" if unit == "Б" else f"{n:.1f} {unit}".replace(".0 ", " ")
+        n /= 1024
+
+
+FONTS = ('<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+         '<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Unbounded:wght@600&display=swap" rel="stylesheet">')
+
+
+def page(title, body, cls=""):
+    return f"""<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark">
+<title>{e(title)} · Squled Mail</title><link rel="icon" href="/static/icon.svg">{FONTS}
+<link rel="stylesheet" href="/static/style.css"></head><body class="{cls}">{body}</body></html>"""
+
+
+def flash_html(flash):
+    if not flash:
+        return ""
+    kind, text = flash
+    return f'<div class="flash {kind}">{ic("check" if kind == "ok" else "x", 16, "#7C9CFF" if kind == "ok" else "#FF6B6B", 2)}{e(text)}</div>'
+
+
+def header(user, admin=False):
+    name = user.get("name") or user["email"]
+    right = (f'<a class="ib hide-m" href="/admin" title="Админка">{ic("users", 17)}</a>' if user.get("is_admin") and not admin else "")
+    right += (f'<a class="ib" href="/" title="Почта">{ic("mail", 17)}</a>' if admin else
+              f'<a class="ib hide-m" href="javascript:location.reload()" title="Обновить">{ic("refresh", 17)}</a>'
+              f'<a class="btn" href="/compose">{ic("pen", 16, "#fff", 1.9)}<span class="hide-m">Написать</span></a>')
+    right += (f'<form method="post" action="/logout" class="inline"><input type="hidden" name="csrf" value="{e(user["csrf"])}">'
+              f'<button class="ib" title="Выйти">{ic("logout", 17)}</button></form>')
+    return f"""<header class="top"><div class="wrap"><div class="bar">
+<a class="brand" href="/">{logo(36)}<div><b>Squled <span>{'Admin' if admin else 'Mail'}</span></b><small>squled studios</small></div></a>
+<div class="acct"><div class="av me">{e(initials(name))}</div><span>{e(user['email'])}</span></div>
+<div class="icons">{right}</div></div></div></header>"""
+
+
+def login_page(error="", email="", admin=False, domain=""):
+    title = "Вход в админку" if admin else "Вход в почту"
+    sub = "Пароль администратора из настроек сервера" if admin else f"Рабочий адрес на домене {domain}" if domain else "Рабочий адрес Squled Studios"
+    email_field = "" if admin else f"""<label class="inp"><span>Почта</span>
+<input name="email" type="email" autocomplete="username" required value="{e(email)}" placeholder="name@{e(domain or 'squled.ru')}"></label>"""
+    err = f'<div class="flash err" style="margin:0 0 14px">{e(error)}</div>' if error else ""
+    body = f"""<div class="auth">{mark()}
+<div class="corner">{logo(34)}<div style="text-align:left"><div class="disp" style="font-size:14px;font-weight:600">Squled Studios</div><div class="mono dim" style="font-size:10.5px">production</div></div></div>
+<div class="box"><div style="display:flex;justify-content:center">{logo(60)}</div>
+<h1>{title}</h1><p class="sub">{e(sub)}</p>
+<form class="form" method="post">{err}{email_field}
+<label class="inp"><span>Пароль</span><input name="password" type="password" autocomplete="current-password" required placeholder="••••••••••"></label>
+<button class="btn lg">Войти {ic("right", 17, "#fff", 2)}</button></form>
+<div class="hint">{'Нет доступа? Напиши администратору.' if not admin else 'Админка Squled Mail'}</div></div></div>"""
+    return page(title, body, "auth-page")
+
+
+def tabs(active, counts, q=""):
+    out = []
+    for key, _, _, label in FOLDERS:
+        icon = {"inbox": "inbox", "sent": "send", "drafts": "file", "spam": "shield", "trash": "trash"}[key]
+        on = key == active
+        n = counts.get(key)
+        badge = f'<span class="badge{" y" if key == "inbox" and not on else ""}">{n}</span>' if n else ""
+        out.append(f'<a class="tab{" on" if on else ""}" href="/f/{key}">{ic(icon, 16, "#7C9CFF" if on else "#8C90A0")}{label}{badge}</a>')
+    search = f"""<form class="search" action="/f/{active}">{ic("search", 15, "#6B6F80")}
+<input name="q" value="{e(q)}" placeholder="Поиск по письмам"><span class="kbd hide-m">/</span></form>"""
+    return f'<nav class="tabs">{"".join(out)}<div class="spacer"></div>{search}</nav>'
+
+
+def inbox_page(user, key, items, total, page_n, per_page, counts, q="", flash=None):
+    rows, last = [], None
+    for m in items:
+        if m["group"] != last and not q:
+            rows.append(f'<div class="grp">{e(m["group"])}</div>')
+            last = m["group"]
+        who = m["to_name"] if key in ("sent", "drafts") else m["from_name"]
+        icons = ""
+        if m["attach"]:
+            icons += ic("clip", 15, "#6B6F80")
+        if m["flagged"]:
+            icons += ic("star", 15, "#FFCC4D", 1.6, "#FFCC4D")
+        rows.append(f"""<a class="row{'' if m['seen'] else ' unread'}" href="/m/{key}/{e(m['uid'])}">
+<span class="dot"></span>{avatar(who, m['from_addr'])}<span class="from">{e(who)}</span>
+<span class="subj"><b>{e(m['subject'])}</b><i>{' — ' + e(m['snippet']) if m['snippet'] else ''}</i></span>
+<span class="meta">{icons}<time>{e(m['date'])}</time></span></a>""")
+    if not rows:
+        rows = [f'<div class="empty">{ic("inbox", 34, "#2A2A36", 1.5)}<h3>{"Ничего не нашлось" if q else "Здесь пока пусто"}</h3>'
+                f'<div>{"Попробуй другой запрос" if q else "Новые письма появятся здесь"}</div></div>']
+    first = (page_n - 1) * per_page + (1 if total else 0)
+    lastn = min(page_n * per_page, total)
+    qs = f"&q={quote(q)}" if q else ""
+    prev = f'<a class="ib sm" href="/f/{key}?p={page_n-1}{qs}">{ic("left", 15)}</a>' if page_n > 1 else ""
+    nxt = f'<a class="ib sm" href="/f/{key}?p={page_n+1}{qs}">{ic("right", 15)}</a>' if lastn < total else ""
+    body = f"""{header(user)}<main class="wrap">{flash_html(flash)}{tabs(key, counts, q)}
+<div class="card">{''.join(rows)}</div>
+<div class="pager"><span>{first}–{lastn} из {total}</span><div>{prev}{nxt}</div></div></main>"""
+    return page(LABELS[key], body)
+
+
+def letter_page(user, key, m, flash=None):
+    csrf = e(user["csrf"])
+    act = lambda action, icon, title, color="#BBBFCC", fill="none": (
+        f'<form method="post" action="/m/{key}/{e(m["uid"])}/{action}" class="inline"><input type="hidden" name="csrf" value="{csrf}">'
+        f'<button title="{title}">{ic(icon, 17, color, 1.7, fill)}</button></form>')
+    star = act("unstar", "star", "Убрать из важных", "#FFCC4D", "#FFCC4D") if m["flagged"] else act("star", "star", "В важные")
+    pill = (act("archive", "archive", "В архив") + act("unread", "mailopen", "Сделать непрочитанным") + star +
+            (act("delete", "trash", "В корзину") if key != "trash" else "") + '<span class="sep"></span>' +
+            f'<a href="/compose?fwd={key}:{e(m["uid"])}" title="Переслать">{ic("forward", 17)}</a>')
+    if m["html"]:
+        body = f'<iframe class="htmlmail" sandbox="" referrerpolicy="no-referrer" srcdoc="{e(m["html"])}"></iframe>'
+    else:
+        body = f'<div class="body">{e(m["text"] or "")}</div>'
+    atts = "".join(
+        f'<a class="att" href="/a/{key}/{e(m["uid"])}/{a["idx"]}"><div class="ext">{e((a["name"].rsplit(".",1)[-1] if "." in a["name"] else "FILE")[:4].upper())}</div>'
+        f'<div class="nm">{e(a["name"])}<small>{size_fmt(a["size"])}</small></div>{ic("download", 16, "#8C90A0")}</a>' for a in m["attachments"])
+    to = ", ".join(m["to"] + m["cc"])
+    re_subj = m["subject"] if m["subject"].lower().startswith("re:") else "Re: " + m["subject"]
+    reply = f"""<form class="reply" method="post" action="/send" enctype="multipart/form-data">
+<input type="hidden" name="csrf" value="{csrf}"><input type="hidden" name="to" value="{e(m['from_addr'])}">
+<input type="hidden" name="subject" value="{e(re_subj)}"><input type="hidden" name="in_reply_to" value="{e(m['message_id'])}">
+<input type="hidden" name="references" value="{e(m['references'])}"><input type="hidden" name="back" value="/m/{key}/{e(m['uid'])}">
+<div style="display:flex;align-items:center;gap:10px;margin:0 0 10px 4px">{ic("reply", 16, "#7C9CFF")}<span class="t2">Ответ для <b style="color:var(--text);font-weight:500">{e(m['from_name'])}</b></span></div>
+<textarea name="body" placeholder="Напиши ответ…" required></textarea>
+<div class="foot"><span class="btn ghost filebtn">{ic("clip", 16)}Файлы<input type="file" name="files" multiple></span>
+<div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span><button class="btn">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form>"""
+    label_chip = f'<span class="chip"><i></i>{e(LABELS[key])}</span>'
+    if m["attachments"]:
+        label_chip += f'<span class="chip y"><i></i>{len(m["attachments"])} влож.</span>'
+    body_html = f"""{header(user)}<main class="wrap">{flash_html(flash)}
+<div class="toolbar"><a class="btn ghost" href="/f/{key}">{ic("back", 16)}{e(LABELS[key])}</a><div class="spacer"></div><div class="pill">{pill}</div></div>
+<article class="card letter"><h1>{e(m['subject'])}</h1><div class="chips">{label_chip}</div>
+<div class="sender">{avatar(m['from_name'], m['from_addr'])}<div class="who"><b>{e(m['from_name'])}</b><span class="mono">{e(m['from_addr'])}</span>
+<div class="to">кому: {e(to or user['email'])}</div></div><div class="mono muted" style="font-size:12.5px;text-align:right">{e(m['date'])}</div></div>
+{body}{f'<div class="atts">{atts}</div>' if atts else ''}{reply if key not in ("sent", "drafts") else ''}</article><div style="height:50px"></div></main>
+<script>document.addEventListener('keydown',function(ev){{if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'){{var f=document.activeElement&&document.activeElement.form;if(f)f.requestSubmit();}}}});</script>"""
+    return page(m["subject"], body_html)
+
+
+def compose_page(user, to="", subject="", body="", flash=None):
+    csrf = e(user["csrf"])
+    html_ = f"""{header(user)}<main class="wrap">{flash_html(flash)}
+<div class="toolbar"><a class="btn ghost" href="/">{ic("back", 16)}Входящие</a><div class="spacer"></div></div>
+<form class="card" method="post" action="/send" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{csrf}">
+<div class="field" style="height:64px"><b style="font-size:17px;font-weight:600">Новое письмо</b></div>
+<div class="field"><label>От</label><input value="{e(user.get('name') or '')} <{e(user['email'])}>" disabled></div>
+<div class="field"><label>Кому</label><input name="to" value="{e(to)}" placeholder="name@example.com, ещё@адрес.ru" required autofocus></div>
+<div class="field"><label>Копия</label><input name="cc" placeholder="необязательно"></div>
+<div class="field"><label>Тема</label><input name="subject" value="{e(subject)}" placeholder="О чём письмо"></div>
+<textarea name="body" placeholder="Текст письма…">{e(body)}</textarea>
+<div class="foot"><span class="btn ghost filebtn">{ic("clip", 16)}Прикрепить<input type="file" name="files" multiple></span>
+<div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span><button class="btn">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form></main>
+<script>document.addEventListener('keydown',function(ev){{if((ev.ctrlKey||ev.metaKey)&&ev.key==='Enter'){{var f=document.querySelector('form.card');if(f)f.requestSubmit();}}}});</script>"""
+    return page("Новое письмо", html_)
+
+
+def admin_page(user, users, domain, configured, flash=None, suggested_pw=""):
+    csrf = e(user["csrf"])
+    if not configured:
+        rows = f'<div class="empty">{ic("key", 32, "#2A2A36", 1.5)}<h3>Админка не подключена к Яндекс 360</h3><div>Добавь Y360_ORG_ID и Y360_TOKEN в .env на сервере (см. README).</div></div>'
+    else:
+        trs = []
+        for u in users:
+            on = u.get("isEnabled", True)
+            name = u.get("displayName") or " ".join(filter(None, [u.get("name", {}).get("first"), u.get("name", {}).get("last")])) or u.get("nickname")
+            toggle = (f'<form method="post" action="/admin/toggle" class="inline"><input type="hidden" name="csrf" value="{csrf}">'
+                      f'<input type="hidden" name="uid" value="{e(u.get("id"))}"><input type="hidden" name="on" value="{0 if on else 1}">'
+                      f'<button class="btn {"danger" if on else "ghost"}" style="height:34px;padding:0 14px">{ic("power", 14, "#FF6B6B" if on else "#BBBFCC", 2)}{"Отключить" if on else "Включить"}</button></form>')
+            admin_badge = ' <span class="badge y" style="display:inline-grid;margin-left:6px">admin</span>' if u.get("isAdmin") else ""
+            trs.append(f"""<tr><td><div style="display:flex;align-items:center;gap:12px">{avatar(name, u.get('email',''))}<div><div style="font-weight:500">{e(name)}{admin_badge}</div>
+<div class="mono muted" style="font-size:12px">{e(u.get('email'))}</div></div></div></td><td class="hide-m t2">{e(u.get('position') or '—')}</td>
+<td><span class="status{'' if on else ' off'}"><i></i>{'активен' if on else 'отключён'}</span></td><td style="text-align:right">{toggle}</td></tr>""")
+        rows = (f'<table class="table"><tr><th>Сотрудник</th><th class="hide-m">Должность</th><th>Статус</th><th></th></tr>{"".join(trs)}</table>'
+                if trs else f'<div class="empty"><h3>Пока нет сотрудников</h3></div>')
+    form = f"""<form class="card newbox" method="post" action="/admin/create"><input type="hidden" name="csrf" value="{csrf}">
+<h2>Новый ящик</h2><div class="grid2">
+<label class="inp"><span>Имя</span><input name="first" required placeholder="Анна"></label>
+<label class="inp"><span>Фамилия</span><input name="last" required placeholder="Морозова"></label></div>
+<label class="inp"><span>Адрес</span><div class="addr"><input name="nickname" required pattern="[a-z0-9._-]+" placeholder="anna" autocomplete="off"><em>@{e(domain)}</em></div></label>
+<div class="grid2"><label class="inp"><span>Пароль (покажем один раз)</span><input name="password" required minlength="10" value="{e(suggested_pw)}" autocomplete="new-password"></label>
+<label class="inp"><span>Должность</span><input name="position" placeholder="необязательно"></label></div>
+<div style="display:flex;gap:10px;align-items:center;margin-top:4px"><button class="btn">{ic("plus", 16, "#fff", 2)}Создать ящик</button>
+<span class="dim" style="font-size:12.5px">Сотрудник войдёт на этом сайте с адресом и паролем.</span></div></form>""" if configured else ""
+    body = f"""{header(user, admin=True)}<main class="wrap">{flash_html(flash)}
+<div class="toolbar"><div><div style="font:600 22px/1.2 var(--sans)">Сотрудники и ящики</div><div class="muted" style="font-size:13px;margin-top:4px">Домен {e(domain)}</div></div></div>
+{form}<div class="card">{rows}</div><div style="height:50px"></div></main>"""
+    return page("Админка", body)
+
+
+def error_page(user, text):
+    body = (header(user) if user else "") + f'<main class="wrap"><div class="card empty" style="margin-top:20px">{ic("x", 30, "#FF6B6B", 1.6)}<h3>{e(text)}</h3><div><a class="btn ghost" href="/" style="margin-top:14px">На главную</a></div></div></main>'
+    return page("Ошибка", body)

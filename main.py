@@ -31,6 +31,9 @@ FOLDER_RE = "|".join(mb.LABELS)
 INBOUND_SECRET = os.environ.get("INBOUND_SECRET", "")
 import ui
 import translate as tr
+import portfolio as pf
+pf.init()
+import pfui
 
 DOMAIN = os.environ.get("MAIL_DOMAIN", "squled.ru").strip()
 ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",") if a.strip()}
@@ -48,7 +51,9 @@ OPERATOR = {
     "relay": os.environ.get("OPERATOR_RELAY", ""),
 }
 MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "20")) * 1024 * 1024
-STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes())}
+PF_MAX_UPLOAD = int(os.environ.get("PORTFOLIO_MAX_MB", "150")) * 1024 * 1024
+STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes()),
+          "portfolio.css": ("text/css; charset=utf-8", (ROOT / "portfolio.css").read_bytes())}
 for _f in ROOT.glob("*.woff2"):
     STATIC[_f.name] = ("font/woff2", _f.read_bytes())
 for _f in ROOT.glob("*.png"):
@@ -169,11 +174,13 @@ class App(BaseHTTPRequestHandler):
 
     def read_form(self):
         length = int(self.headers.get("Content-Length") or 0)
-        if length > MAX_UPLOAD + 1024 * 1024:
-            raise mb.MailError(f"Слишком большие файлы (максимум {MAX_UPLOAD // 1024 // 1024} МБ)")
+        limit = PF_MAX_UPLOAD if self.path.startswith(("/admin/portfolio", "/admin/partners")) else MAX_UPLOAD
+        if length > limit + 1024 * 1024:
+            raise mb.MailError(f"Слишком большие файлы (максимум {limit // 1024 // 1024} МБ)")
         raw = self.rfile.read(length) if length else b""
         ctype = self.headers.get("Content-Type", "")
         fields, files = {}, []
+        self._named = {}
         if ctype.startswith("multipart/form-data"):
             msg = email.parser.BytesParser(policy=email.policy.HTTP).parsebytes(
                 b"Content-Type: " + ctype.encode() + b"\r\nMIME-Version: 1.0\r\n\r\n" + raw)
@@ -184,12 +191,16 @@ class App(BaseHTTPRequestHandler):
                 if fname:
                     if payload:
                         files.append((fname, part.get_content_type(), payload))
+                        self._named[name or ""] = (fname, part.get_content_type(), payload)
                 elif name:
                     fields[name] = payload.decode("utf-8", "replace")
         else:
             for k, v in parse_qs(raw.decode("utf-8", "replace"), keep_blank_values=True).items():
                 fields[k] = v[0]
         return fields, files
+
+    def named_files(self):
+        return getattr(self, "_named", {})
 
     def flash(self, s, kind, text):
         if s:
@@ -219,6 +230,14 @@ class App(BaseHTTPRequestHandler):
                 return self.send_html("ok")
             if path == "/api/inbound" and method == "POST":
                 return self.inbound()
+            if path == "/portfolio" or path == "/portfolio/":
+                return self.send_html(pfui.index_page(pf.projects(), pf.partners(), pf.settings()))
+            m = re.fullmatch(r"/portfolio/([a-z0-9-]{1,60})/?", path)
+            if m:
+                return self.pf_project(m.group(1))
+            m = re.fullmatch(r"/p/f/([A-Za-z0-9.-]{1,80})", path)
+            if m and method in ("GET", "HEAD"):
+                return self.pf_file(m.group(1))
             if path == "/privacy":
                 return self.send_html(ui.privacy_page(OPERATOR, DOMAIN))
             if path == "/login":
@@ -267,6 +286,8 @@ class App(BaseHTTPRequestHandler):
             if path.startswith("/admin"):
                 if not s["is_admin"]:
                     return self.send_html(ui.error_page(s, "Админка доступна только администраторам"), 403)
+                if path.startswith(("/admin/portfolio", "/admin/pfmedia", "/admin/partners")):
+                    return self.admin_pf(s, path, method, fields, files)
                 return self.admin(s, path, method, fields, qs)
             return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
         except mb.MailError as exc:
@@ -441,6 +462,138 @@ class App(BaseHTTPRequestHandler):
         out["src"] = src
         out["src_name"] = tr.LANGS.get(src, src)
         return self.send_json(out)
+
+    # ---------- portfolio ----------
+    def pf_project(self, slug):
+        p = pf.project(slug)
+        if not p:
+            return self.send_html(pfui._shell("Не найдено", '<main class="pf-wrap" style="padding:120px 0;text-align:center"><h1>Проект не найден</h1><p><a class="btn" href="/portfolio">Все работы</a></p></main>'), 404)
+        lst = pf.projects()
+        idx = next((i for i, x in enumerate(lst) if x["id"] == p["id"]), 0)
+        nxt = lst[(idx + 1) % len(lst)] if len(lst) > 1 else None
+        return self.send_html(pfui.project_page(p, nxt, pf.settings()))
+
+    def pf_file(self, fn):
+        path, ctype = pf.file_path(fn)
+        if not path:
+            self.send_response(404); self.end_headers(); return
+        size = path.stat().st_size
+        rng = self.headers.get("Range", "")
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", rng.strip())
+        start, end = 0, size - 1
+        if m and (m.group(1) or m.group(2)):
+            if m.group(1):
+                start = int(m.group(1)); end = int(m.group(2)) if m.group(2) else size - 1
+            else:
+                start = max(0, size - int(m.group(2)))
+            end = min(end, size - 1)
+            if start > end:
+                self.send_response(416); self.send_header("Content-Range", f"bytes */{size}"); self.end_headers(); return
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        else:
+            self.send_response(200)
+        self.send_header("Content-Type", ctype or "application/octet-stream")
+        self.send_header("Content-Length", str(end - start + 1))
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if self.command == "HEAD":
+            return
+        with open(path, "rb") as fh:
+            fh.seek(start)
+            left = end - start + 1
+            while left > 0:
+                chunk = fh.read(min(256 * 1024, left))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    return
+                left -= len(chunk)
+
+    def admin_pf(self, s, path, method, f, files):
+        flash = self.pop_flash(s)
+        fmap = {}
+        for name, ctype, data in files:
+            fmap.setdefault("_list", []).append((name, ctype, data))
+        try:
+            if path == "/admin/portfolio" and method == "GET":
+                return self.send_html(pfui.admin_portfolio_page(s, pf.projects(False), pf.partners(), pf.settings(), flash))
+            if path == "/admin/portfolio/settings" and method == "POST":
+                pf.set_settings(f)
+                self.flash(s, "ok", "Тексты сохранены")
+                return self.redirect("/admin/portfolio")
+            if path == "/admin/portfolio/new" and method == "POST":
+                pid = pf.save_project(None, f)
+                self.flash(s, "ok", "Проект создан. Загрузи аватар, обложку и работы")
+                return self.redirect(f"/admin/portfolio/{pid}")
+            m = re.fullmatch(r"/admin/portfolio/(\d+)", path)
+            if m and method == "GET":
+                p = pf.project(m.group(1), only_published=False)
+                if not p:
+                    return self.send_html(ui.error_page(s, "Проект не найден"), 404)
+                return self.send_html(pfui.admin_project_page(s, p, flash))
+            if m and method == "POST":
+                named = self.named_files()
+                av = pf.save_file(*named["avatar"][::2]) if "avatar" in named else None
+                cv = pf.save_file(*named["cover"][::2]) if "cover" in named else None
+                pid = pf.save_project(m.group(1), f, av, cv)
+                self.flash(s, "ok", "Сохранено")
+                return self.redirect(f"/admin/portfolio/{pid}")
+            m = re.fullmatch(r"/admin/portfolio/(\d+)/(delete|move|media)", path)
+            if m and method == "POST":
+                pid, act = m.groups()
+                if act == "delete":
+                    pf.delete_project(pid)
+                    self.flash(s, "ok", "Проект удалён")
+                    return self.redirect("/admin/portfolio")
+                if act == "move":
+                    pf.move_project(pid, f.get("dir", "up"))
+                    return self.redirect("/admin/portfolio")
+                if not files:
+                    return self.send_json({"error": "Файл не пришёл"}, 400)
+                for name, ctype, data in files:
+                    pf.add_media(pid, name, data)
+                return self.send_json({"ok": True})
+            m = re.fullmatch(r"/admin/pfmedia/(\d+)", path)
+            if m and method == "POST":
+                mid, act = m.group(1), f.get("act")
+                r = pf.media_row(mid)
+                if not r:
+                    return self.send_json({"error": "Файл не найден"}, 404)
+                if act == "delete":
+                    pf.delete_media(mid)
+                elif act in ("up", "down"):
+                    pf.move_media(mid, act)
+                elif act == "wide":
+                    pf.update_media(mid, wide=not r["wide"])
+                elif act == "caption":
+                    pf.update_media(mid, caption=f.get("caption", ""))
+                elif act == "cover":
+                    pf.set_cover_from_media(mid)
+                return self.send_json({"ok": True})
+            m = re.fullmatch(r"/admin/partners/(new|\d+)", path)
+            if m and method == "POST":
+                pid = None if m.group(1) == "new" else m.group(1)
+                if pid and f.get("delete") == "1":
+                    pf.delete_partner(pid)
+                    self.flash(s, "ok", "Партнёр удалён")
+                else:
+                    named = self.named_files()
+                    lg = pf.save_file(*named["logo"][::2]) if "logo" in named else None
+                    pf.save_partner(pid, f, lg)
+                    self.flash(s, "ok", "Партнёр сохранён")
+                return self.redirect("/admin/portfolio")
+        except pf.PortfolioError as exc:
+            if path.startswith("/admin/pfmedia") or path.endswith("/media"):
+                return self.send_json({"error": str(exc)}, 400)
+            self.flash(s, "err", str(exc))
+            back = re.match(r"/admin/portfolio/\d+", path)
+            return self.redirect(back.group(0) if back and "/delete" not in path else "/admin/portfolio")
+        return self.send_html(ui.error_page(s, "Страница не найдена"), 404)
 
     def send_json(self, obj, status=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")

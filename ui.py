@@ -411,6 +411,7 @@ def admin_page(user, users, domain, configured, flash=None, suggested_pw="", sta
 <div class="mlist" id="bx-list"></div></section>
 <section class="pane view-pane" id="bx-view"><div class="empty">{ic("mailopen", 34, "#2A2A36", 1.5)}<h3>Выбери письмо</h3><div>Здесь откроется его содержимое</div></div></section></div></dialog>"""
     body = f"""{header(user, admin=True)}<main class="wrap" data-csrf="{csrf}">{flash_html(flash)}
+<div class="toolbar" style="margin-bottom:6px">{__import__("pfui").admin_tabs("users")}</div>
 <div class="toolbar"><div><div class="h1">Сотрудники <span class="count mono">{len(users)}</span></div>
 <div class="muted" style="font-size:13px;margin-top:4px">Домен {e(domain)} · нажми на сотрудника, чтобы открыть его почту</div></div>
 <div class="spacer"></div><label class="search hide-m">{ic("search", 15, "#6B6F80")}<input id="uq" placeholder="Найти сотрудника"><span class="kbd">/</span></label>

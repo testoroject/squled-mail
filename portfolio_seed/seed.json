@@ -1,0 +1,151 @@
+{
+ "projects": [
+  {
+   "slug": "stella-wallet",
+   "title": "Stella Wallet",
+   "tagline": "Премиальный криптокошелёк с картами Visa",
+   "description": "Полный дизайн мобильного кошелька Stella: онбординг, код-пароль, вывод USDT на карты и криптокошельки, выпуск виртуальных и пластиковых карт Visa.\n\nСобрали дизайн-систему с нуля: иконки, кнопки, поля, чипы, табы, ячейки, карты Obsidian, Platinum и Aurora. Монохромная эстетика, где каждая деталь работает на ощущение дорогого продукта.",
+   "tags": [
+    "Fintech",
+    "Mobile App",
+    "Дизайн-система",
+    "Айдентика"
+   ],
+   "color": "#E9E9EC",
+   "year": "2026",
+   "client": "Stella",
+   "avatar": "stella-avatar.webp",
+   "cover": "stella-1.webp",
+   "media": [
+    {
+     "file": "stella-3.webp",
+     "caption": "Ключевые экраны приложения",
+     "wide": 1
+    },
+    {
+     "file": "stella-2.webp",
+     "caption": "Карты без лишнего",
+     "wide": 1
+    },
+    {
+     "file": "stella-4.webp",
+     "caption": "Дизайн-система: компоненты, карты, иконки"
+    }
+   ]
+  },
+  {
+   "slug": "elara-pay",
+   "title": "Elara Pay",
+   "tagline": "Telegram Mini App для обмена криптовалюты и криптокарт",
+   "description": "Обменник USDT и GRAM на рубли прямо в Telegram: выплаты чеками, заявки, партнёрка, топ по обороту и поддержка.\n\nОтдельный раздел Elara Card: виртуальная карта для зарубежных сервисов с пополнением из кошелька, заморозкой, реквизитами и 3-D Secure.",
+   "tags": [
+    "Telegram Mini App",
+    "Fintech",
+    "UI/UX"
+   ],
+   "color": "#3A63FF",
+   "year": "2026",
+   "client": "Elara Pay",
+   "avatar": "elara-avatar.webp",
+   "cover": "elara-1.webp",
+   "media": [
+    {
+     "file": "elara-2.webp",
+     "caption": "Кошелёк и активы",
+     "wide": 1
+    },
+    {
+     "file": "elara-4.webp",
+     "caption": "Обмен, заявки, профиль и модальные окна",
+     "wide": 1
+    },
+    {
+     "file": "elara-3.webp",
+     "caption": "Реквизиты и управление картой"
+    }
+   ]
+  },
+  {
+   "slug": "xrocket",
+   "title": "xRocket",
+   "tagline": "Рекламные баннеры для xRocket Card и обменника",
+   "description": "Серия промо-баннеров для xRocket: запуск виртуальных карт Visa и Mastercard с оплатой в USDT и обмен криптовалюты в пару кликов прямо в Telegram-боте.",
+   "tags": [
+    "Реклама",
+    "Баннеры",
+    "Telegram"
+   ],
+   "color": "#2AA5F5",
+   "year": "2026",
+   "client": "xRocket",
+   "avatar": "xrocket-avatar.webp",
+   "cover": "xrocket-1.webp",
+   "media": [
+    {
+     "file": "xrocket-2.webp",
+     "caption": "Обмен криптовалюты",
+     "wide": 1
+    }
+   ]
+  },
+  {
+   "slug": "trefo",
+   "title": "Trefo",
+   "tagline": "Key visual и 3D-сцена для TREFO Casino",
+   "description": "Главный визуал для лобби TREFO Casino: неоновая 3D-сцена с дартсом, фишками, кубами и мячами, фирменный TRF-знак и навигация по мини-играм.",
+   "tags": [
+    "3D",
+    "Key Visual",
+    "iGaming"
+   ],
+   "color": "#21E6A1",
+   "year": "2026",
+   "client": "TREFO Casino",
+   "avatar": "trefo-avatar.webp",
+   "cover": "trefo-1.webp",
+   "media": []
+  },
+  {
+   "slug": "ugs-project",
+   "title": "UGS PROJECT",
+   "tagline": "Полный редизайн игрового Telegram-казино",
+   "description": "Пересобрали UGS PROJECT с нуля: новый интерфейс зала, профиля и выводов, система уровней «Новичок» и «Свой», 3D-стикеры и маскот-енот.\n\nСделали моушн-ролик для анонса редизайна.",
+   "tags": [
+    "Редизайн",
+    "Моушн",
+    "3D",
+    "Telegram Mini App"
+   ],
+   "color": "#2257FF",
+   "year": "2026",
+   "client": "UGS PROJECT",
+   "avatar": "ugs-avatar.webp",
+   "cover": "ugs-poster.webp",
+   "media": [
+    {
+     "file": "ugs-motion.mp4",
+     "poster": "ugs-poster.webp",
+     "caption": "Моушн-ролик редизайна",
+     "wide": 1
+    },
+    {
+     "file": "ugs-2.webp",
+     "caption": "Экраны приложения"
+    },
+    {
+     "file": "ugs-3.webp",
+     "caption": "Маскот"
+    }
+   ]
+  }
+ ],
+ "partners": [
+  {
+   "name": "PGON",
+   "handle": "pgon",
+   "url": "https://t.me/pgon",
+   "logo": "pgon-logo.webp",
+   "label": "Криптокошелёк в Telegram"
+  }
+ ]
+}

@@ -207,7 +207,7 @@ class App(BaseHTTPRequestHandler):
             if path == "/admin/login":
                 return self.admin_login(method, s)
             if not s:
-                return self.redirect("/login")
+                return self.redirect("/admin/login" if path.startswith("/admin") else "/login")
             if s.get("admin_only") and not (path.startswith("/admin") or path == "/logout"):
                 return self.redirect("/admin")
             if method == "POST":

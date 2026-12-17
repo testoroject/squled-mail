@@ -30,6 +30,7 @@ mb.init()
 FOLDER_RE = "|".join(mb.LABELS)
 INBOUND_SECRET = os.environ.get("INBOUND_SECRET", "")
 import ui
+import translate as tr
 
 DOMAIN = os.environ.get("MAIL_DOMAIN", "squled.ru").strip()
 ADMINS = {a.strip().lower() for a in os.environ.get("ADMIN_EMAILS", "").split(",") if a.strip()}
@@ -255,6 +256,8 @@ class App(BaseHTTPRequestHandler):
                 return self.attachment(s, m.group(1), m.group(2), int(m.group(3)))
             if path == "/compose":
                 return self.compose(s, qs)
+            if path == "/translate" and method == "POST":
+                return self.translate_api(s, fields)
             if path == "/preview" and method == "POST":
                 h, _ = mb.designed(s["email"], s.get("name", ""), fields.get("greeting", ""), fields.get("body", ""), fields.get("subject", ""))
                 import mailtpl
@@ -418,6 +421,26 @@ class App(BaseHTTPRequestHandler):
             mb.delete_message(s["email"], draft_id, only_folder="drafts")
         self.flash(s, "ok", "Письмо отправлено")
         return self.redirect(back if back.startswith("/m/") else "/f/inbox")
+
+    def translate_api(self, s, f):
+        now = time.time()
+        hits = [t for t in s.get("tr_hits", []) if now - t < 60]
+        if len(hits) >= 40:
+            return self.send_json({"error": "Слишком часто, подожди минуту"}, 429)
+        s["tr_hits"] = hits + [now]
+        target = f.get("to", "ru")
+        out, src = {}, "auto"
+        try:
+            for k in ("t0", "t1", "t2", "t3"):
+                if k in f:
+                    out[k], d = tr.translate(f[k], target)
+                    if d and d != "auto" and src == "auto" and f[k].strip():
+                        src = d
+        except tr.TranslateError as exc:
+            return self.send_json({"error": str(exc)}, 502)
+        out["src"] = src
+        out["src_name"] = tr.LANGS.get(src, src)
+        return self.send_json(out)
 
     def send_json(self, obj, status=200):
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")

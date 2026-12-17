@@ -2,7 +2,8 @@
 import html, hashlib, pathlib, re as _re2
 from urllib.parse import quote
 from icons import ICONS, LOGO_PATH
-from mailcore import FOLDERS, LABELS
+from mailcore import FOLDERS, LABELS, strip_html
+import translate as _tr
 
 AV_COLORS = ["#8FB0FF", "#FFD66B", "#C3B1FF", "#8FE3C8", "#FFB89A", "#FF9EC4", "#B9BCC8"]
 
@@ -69,6 +70,29 @@ COPY_JS = """<script>
     if(!l.dataset.def)l.dataset.def=l.textContent;
     l.textContent=n?(n===1?i.files[0].name:('Файлов: '+n)):l.dataset.def;i.parentNode.classList.toggle('has',n>0);
   });
+  function trPost(fields,cb,fail){var fd=new URLSearchParams();for(var k in fields)fd.append(k,fields[k]);
+    var c=document.querySelector('input[name=csrf],.tr-csrf');fd.append('csrf',c?c.value:'');
+    fetch('/translate',{method:'POST',body:fd,credentials:'same-origin'}).then(function(r){return r.json()}).then(function(d){if(d.error){fail(d.error)}else cb(d)}).catch(function(){fail('Переводчик недоступен')})}
+  document.querySelectorAll('[data-tr-read]').forEach(function(bar){
+    var go=bar.querySelector('.tr-go'),orig=bar.querySelector('.tr-orig'),out=bar.nextElementSibling,ob=document.querySelector('.tr-orig-body'),h1=document.querySelector('.letter h1'),subj0=h1?h1.textContent:'',done=null;
+    go.onclick=function(){if(done){show(true);return}go.disabled=true;go.textContent='Перевожу…';
+      trPost({to:'ru',t0:bar.querySelector('.tr-src').value,t1:bar.querySelector('.tr-subj').value},function(d){done=d;
+        out.querySelector('.body').textContent=d.t0;out.querySelector('.tr-lab').textContent='Перевод'+(d.src&&d.src!=='auto'?' с языка: '+d.src_name:'');show(true);go.disabled=false;go.textContent='Перевести на русский'},
+        function(err){go.disabled=false;go.textContent='Перевести на русский';sqToast(err)})};
+    orig.onclick=function(){show(false)};
+    function show(t){out.hidden=!t;ob.hidden=t;go.hidden=t;orig.hidden=!t;if(h1)h1.textContent=t&&done&&done.t1?done.t1:subj0;bar.querySelector('.tr-msg').textContent=t?'Показан перевод':'Нужен перевод?'}
+  });
+  document.querySelectorAll('[data-tr-write]').forEach(function(w){
+    var f=w.closest('form'),btn=w.querySelector('.tr-do'),undo=w.querySelector('.tr-undo'),sel=w.querySelector('.tr-lang'),saved=null;
+    function el(n){return f.elements[n]}
+    btn.onclick=function(){var b=el('body'),g=el('greeting'),s=el('subject');if(!b.value.trim()&&!(g&&g.value.trim())){sqToast('Сначала напиши текст');return}
+      var snap={body:b.value,greeting:g?g.value:'',subject:s?s.value:''};btn.disabled=true;btn.classList.add('busy');
+      var fields={to:sel.value,t0:b.value};if(g)fields.t1=g.value;if(s&&s.type!=='hidden')fields.t2=s.value;
+      trPost(fields,function(d){if(!saved)saved=snap;b.value=d.t0;if(g&&d.t1!=null)g.value=d.t1;if(s&&d.t2!=null)s.value=d.t2;
+        btn.disabled=false;btn.classList.remove('busy');undo.hidden=false;sqToast('Переведено: '+sel.options[sel.selectedIndex].text+'. Проверь и отправляй')},
+        function(err){btn.disabled=false;btn.classList.remove('busy');sqToast(err)})};
+    undo.onclick=function(){if(!saved)return;el('body').value=saved.body;if(el('greeting'))el('greeting').value=saved.greeting;var s=el('subject');if(s&&s.type!=='hidden')s.value=saved.subject;saved=null;undo.hidden=true;sqToast('Вернул оригинал')};
+  });
   window.addEventListener('pageshow',function(){document.querySelectorAll('.btn.busy').forEach(function(b){b.disabled=false;b.classList.remove('busy')})});
   document.addEventListener('submit',function(ev){var f=ev.target,b=ev.submitter;
     if(f.method==='post'&&b&&b.classList.contains('btn')){setTimeout(function(){b.disabled=true;b.classList.add('busy')},0)}});
@@ -104,6 +128,13 @@ def first_name(name):
     if not w or "@" in (name or "") or w[0].lower() in {"ооо", "ип", "зао", "ао", "llc", "inc", "ltd", "team", "noreply", "no", "support"}:
         return ""
     return w[0][:1].upper() + w[0][1:]
+
+
+def TR_WRITE(default="en"):
+    opts = "".join(f'<option value="{k}"{" selected" if k == default else ""}>{e(v)}</option>' for k, v in _tr.LANGS.items() if k != "ru")
+    return (f'<div class="trw" data-tr-write><button type="button" class="btn ghost tr-do" title="Перевести приветствие, тему и текст">'
+            f'{ic("globe", 15)}<span class="tr-t">Перевести</span></button><select class="tr-lang" aria-label="Язык перевода">{opts}</select>'
+            f'<button type="button" class="ib sm tr-undo" title="Вернуть как было" hidden>{ic("refresh", 14)}</button></div>')
 
 
 def copy_btn(value, label="Скопировано", size=14):
@@ -246,6 +277,15 @@ def letter_page(user, key, m, flash=None):
                 f'srcdoc="{e(mail_html(m["html"]))}"></iframe>')
     else:
         body = f'<div class="body">{linkify(m["text"] or "")}</div>'
+    src_text = m["text"] or strip_html(m["html"] or "")
+    foreign = _tr.looks_foreign(src_text)
+    trbar = (f'<div class="trbar{" foreign" if foreign else ""}" data-tr-read><input type="hidden" class="tr-csrf" value="{csrf}">'
+             f'<textarea class="tr-src" hidden>{e(src_text)}</textarea><textarea class="tr-subj" hidden>{e(m["subject"])}</textarea>'
+             f'{ic("globe", 16, "#7C9CFF", 1.7)}<span class="tr-msg">{"Похоже, письмо не на русском" if foreign else "Нужен перевод?"}</span>'
+             f'<div class="spacer"></div><button type="button" class="btn sm tr-go{"" if foreign else " ghost"}">Перевести на русский</button>'
+             f'<button type="button" class="btn ghost sm tr-orig" hidden>Показать оригинал</button></div>'
+             f'<div class="tr-out" hidden><div class="tr-head">{ic("globe", 14, "#7C9CFF", 1.8)}<span class="tr-lab">Перевод</span></div><div class="body"></div></div>')
+    body = trbar + f'<div class="tr-orig-body">{body}</div>'
     atts = "".join(
         f'<a class="att" href="/a/{key}/{e(m["uid"])}/{a["idx"]}"><div class="ext">{e((a["name"].rsplit(".",1)[-1] if "." in a["name"] else "FILE")[:4].upper())}</div>'
         f'<div class="nm">{e(a["name"])}<small>{size_fmt(a["size"])}</small></div>{ic("download", 16, "#8C90A0")}</a>' for a in m["attachments"])
@@ -259,7 +299,7 @@ def letter_page(user, key, m, flash=None):
 <input type="hidden" name="design" value="on">
 <input class="greet" name="greeting" value="Здравствуйте{(', ' + e(first_name(m['from_name']))) if first_name(m['from_name']) else ''}!" aria-label="Приветствие">
 <textarea name="body" placeholder="Напиши ответ…" required></textarea>
-<div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Файлы</span><input type="file" name="files" multiple></label>
+<div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Файлы</span><input type="file" name="files" multiple></label>{TR_WRITE()}
 <div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span><button class="btn">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form>"""
     label_chip = f'<span class="chip"><i></i>{e(LABELS[key])}</span>'
     if m["attachments"]:
@@ -289,7 +329,7 @@ def compose_page(user, to="", subject="", body="", flash=None, cc="", draft_id="
 <textarea name="body" placeholder="Текст письма…">{e(body)}</textarea>
 <div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Прикрепить</span><input type="file" name="files" multiple></label>
 <label class="switch-l" title="Письмо придёт в фирменном оформлении Squled Studios"><input type="checkbox" name="design" {'checked' if design else ''}><i></i><span class="hide-m">Фирменный дизайн</span></label>
-<button type="button" class="btn ghost" id="pv" title="Как увидит получатель">{ic("eye", 15)}<span class="hide-m">Предпросмотр</span></button>
+{TR_WRITE()}<button type="button" class="btn ghost" id="pv" title="Как увидит получатель">{ic("eye", 15)}<span class="hide-m">Предпросмотр</span></button>
 <div class="spacer"></div>
 <button class="btn ghost" name="action" value="draft" formnovalidate>{ic("file", 15)}<span class="hide-m">В черновики</span></button>
 <button class="btn" name="action" value="send" title="Ctrl + Enter">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form></main>
@@ -517,6 +557,7 @@ def privacy_page(op, domain):
 <ul>
 <li><b>Cloudflare, Inc.</b> (США): приём входящих писем для домена (Email Routing), защищённое соединение и защита от атак. Это трансграничная передача.</li>
 <li><b>Сервис отправки писем</b> {req(op.get("relay",""), "наименование и страна сервиса отправки")}: доставка исходящих писем внешним получателям.</li>
+<li><b>Google LLC</b> (США), резервно <b>Translated srl / MyMemory</b> (Италия): только когда сотрудник сам нажимает «Перевести», текст письма отправляется на перевод. Это трансграничная передача; не переводи через сервис письма с паспортными, медицинскими и иными чувствительными данными.</li>
 <li><b>Хостинг сервиса</b>, на котором работает веб-интерфейс: {req(op.get("hosting",""), "наименование хостинга и страна размещения сервера")}.</li>
 </ul>
 <p>Данные не продаются и не используются для рекламы. Иным лицам данные передаются только по требованию закона.</p>

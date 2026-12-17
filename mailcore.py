@@ -429,7 +429,16 @@ def _count_sent(n):
         c.execute("INSERT INTO sendlog(day,n) VALUES(?,?) ON CONFLICT(day) DO UPDATE SET n=n+?", (day, n, n))
 
 
-def send(login, password, display_name, to, cc, subject, body, attachments=(), in_reply_to="", references=""):
+def designed(login, display_name, greeting, body, subject=""):
+    """HTML+текст в фирменном шаблоне от имени сотрудника."""
+    import mailtpl
+    u = get_user(local_part(login) or "")
+    return mailtpl.render(greeting, body, display_name or local_part(login), f"{local_part(login)}@{DOMAIN}",
+                          (u["position"] if u else "") or "", subject)
+
+
+def send(login, password, display_name, to, cc, subject, body, attachments=(), in_reply_to="", references="",
+         greeting="", design=False):
     sender_uid = _uid_of(login)
     sender = f"{local_part(login)}@{DOMAIN}"
     rcpt_to = [a for _, a in getaddresses([to or ""]) if a]
@@ -451,7 +460,12 @@ def send(login, password, display_name, to, cc, subject, body, attachments=(), i
     if in_reply_to:
         m["In-Reply-To"] = in_reply_to
         m["References"] = (references + " " + in_reply_to).strip()
-    m.set_content(body or "")
+    if design:
+        html_, text = designed(login, display_name, greeting, body, subject)
+        m.set_content(text)
+        m.add_alternative(html_, subtype="html")
+    else:
+        m.set_content("\n\n".join(x for x in [(greeting or "").strip(), body or ""] if x))
     for fname, ctype, data in attachments:
         maintype, _, subtype = (ctype or "application/octet-stream").partition("/")
         m.add_attachment(data, maintype=maintype, subtype=subtype or "octet-stream", filename=fname)
@@ -579,9 +593,13 @@ def _build(login, display_name, to, cc, subject, body, attachments=()):
     return m
 
 
-def save_draft(login, display_name, to, cc, subject, body, attachments=(), draft_id=""):
+def save_draft(login, display_name, to, cc, subject, body, attachments=(), draft_id="", greeting="", design=True):
     uid = _uid_of(login)
-    raw = _build(login, display_name, to, cc, subject, body, attachments).as_bytes(policy=policy.SMTP)
+    m = _build(login, display_name, to, cc, subject, body, attachments)
+    if greeting:
+        m["X-Squled-Greeting"] = greeting
+    m["X-Squled-Design"] = "1" if design else "0"
+    raw = m.as_bytes(policy=policy.SMTP)
     if draft_id:
         delete_message(login, draft_id, only_folder="drafts")
     return _store(uid, "drafts", raw, seen=True)
@@ -609,7 +627,8 @@ def get_draft(login, msg_id):
     msg = _load(r)
     plain, rich = _text_of(msg)
     return {"id": r["id"], "to": _dec(msg.get("To", "")), "cc": _dec(msg.get("Cc", "")),
-            "subject": "" if r["subject"] == "(без темы)" else r["subject"], "body": plain or strip_html(rich or "")}
+            "subject": "" if r["subject"] == "(без темы)" else r["subject"], "body": plain or strip_html(rich or ""),
+            "greeting": _dec(msg.get("X-Squled-Greeting", "")), "design": msg.get("X-Squled-Design", "1") != "0"}
 
 
 # ---------------------------------------------------------------- сессии (переживают перезапуск)

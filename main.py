@@ -50,6 +50,8 @@ MAX_UPLOAD = int(os.environ.get("MAX_UPLOAD_MB", "20")) * 1024 * 1024
 STATIC = {"style.css": ("text/css; charset=utf-8", (ROOT / "style.css").read_bytes())}
 for _f in ROOT.glob("*.woff2"):
     STATIC[_f.name] = ("font/woff2", _f.read_bytes())
+for _f in ROOT.glob("*.png"):
+    STATIC[_f.name] = ("image/png", _f.read_bytes())
 STATIC["icon.svg"] = ("image/svg+xml", ui.logo(64).replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1).encode())
 
 SESSIONS, LOCK = {}, threading.Lock()
@@ -253,6 +255,10 @@ class App(BaseHTTPRequestHandler):
                 return self.attachment(s, m.group(1), m.group(2), int(m.group(3)))
             if path == "/compose":
                 return self.compose(s, qs)
+            if path == "/preview" and method == "POST":
+                h, _ = mb.designed(s["email"], s.get("name", ""), fields.get("greeting", ""), fields.get("body", ""), fields.get("subject", ""))
+                import mailtpl
+                return self.send_html(h.replace(mailtpl.PUBLIC_URL + "/static/", "/static/"))
             if path == "/send" and method == "POST":
                 return self.send_mail(s, fields, files)
             if path.startswith("/admin"):
@@ -376,9 +382,11 @@ class App(BaseHTTPRequestHandler):
 
     def compose(self, s, qs):
         to, subject, body, cc, draft_id = qs.get("to", ""), "", "", "", ""
+        greeting, design = "Здравствуйте!", True
         if (qs.get("draft") or "").isdigit():
             d = mb.get_draft(s["email"], qs["draft"])
             to, cc, subject, body, draft_id = d["to"], d["cc"], d["subject"], d["body"], str(d["id"])
+            greeting, design = d["greeting"], d["design"]
         fwd = qs.get("fwd", "")
         if re.fullmatch(r"(" + FOLDER_RE + r"):\d+", fwd):
             key, uid = fwd.split(":")
@@ -386,25 +394,26 @@ class App(BaseHTTPRequestHandler):
             subject = m["subject"] if m["subject"].lower().startswith("fwd:") else "Fwd: " + m["subject"]
             text = m["text"] or mb.strip_html(m["html"] or "")
             body = f"\n\n---------- Пересланное письмо ----------\nОт: {m['from_name']} <{m['from_addr']}>\nДата: {m['date']}\nТема: {m['subject']}\n\n{text}"
-        return self.send_html(ui.compose_page(s, to, subject, body, self.pop_flash(s), cc, draft_id))
+        return self.send_html(ui.compose_page(s, to, subject, body, self.pop_flash(s), cc, draft_id, greeting, design))
 
     def send_mail(self, s, f, files):
         back = f.get("back") if (f.get("back") or "").startswith("/m/") else "/f/sent"
         draft_id = f.get("draft_id", "") if (f.get("draft_id") or "").isdigit() else ""
         if f.get("action") == "draft":
             mb.save_draft(s["email"], s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
-                          f.get("body", ""), files, draft_id)
+                          f.get("body", ""), files, draft_id, f.get("greeting", ""), f.get("design") == "on")
             self.flash(s, "ok", "Черновик сохранён")
             return self.redirect("/f/drafts")
         try:
             mb.send(s["email"], s["password"], s.get("name", ""), f.get("to", ""), f.get("cc", ""), f.get("subject", ""),
-                    f.get("body", ""), files, f.get("in_reply_to", ""), f.get("references", ""))
+                    f.get("body", ""), files, f.get("in_reply_to", ""), f.get("references", ""),
+                    f.get("greeting", ""), f.get("design") == "on")
         except mb.MailError as exc:
             if back.startswith("/m/"):
                 self.flash(s, "err", str(exc))
                 return self.redirect(back)
             return self.send_html(ui.compose_page(s, f.get("to", ""), f.get("subject", ""), f.get("body", ""), ("err", str(exc)),
-                                                  f.get("cc", ""), draft_id))
+                                                  f.get("cc", ""), draft_id, f.get("greeting", ""), f.get("design") == "on"))
         if draft_id:
             mb.delete_message(s["email"], draft_id, only_folder="drafts")
         self.flash(s, "ok", "Письмо отправлено")

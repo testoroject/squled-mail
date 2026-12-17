@@ -99,6 +99,13 @@ def linkify(text):
     return "".join(out)
 
 
+def first_name(name):
+    w = _re2.findall(r"[^\W\d_]+", (name or "").split("@")[0], _re2.UNICODE)
+    if not w or "@" in (name or "") or w[0].lower() in {"ооо", "ип", "зао", "ао", "llc", "inc", "ltd", "team", "noreply", "no", "support"}:
+        return ""
+    return w[0][:1].upper() + w[0][1:]
+
+
 def copy_btn(value, label="Скопировано", size=14):
     return (f'<button type="button" class="cp" data-copy="{e(value)}" data-copy-label="{e(label)}" title="Скопировать">'
             f'{ic("copy", size, "currentColor", 1.8)}</button>')
@@ -249,6 +256,8 @@ def letter_page(user, key, m, flash=None):
 <input type="hidden" name="subject" value="{e(re_subj)}"><input type="hidden" name="in_reply_to" value="{e(m['message_id'])}">
 <input type="hidden" name="references" value="{e(m['references'])}"><input type="hidden" name="back" value="/m/{key}/{e(m['uid'])}">
 <div style="display:flex;align-items:center;gap:10px;margin:0 0 10px 4px">{ic("reply", 16, "#7C9CFF")}<span class="t2">Ответ для <b style="color:var(--text);font-weight:500">{e(m['from_name'])}</b></span></div>
+<input type="hidden" name="design" value="on">
+<input class="greet" name="greeting" value="Здравствуйте{(', ' + e(first_name(m['from_name']))) if first_name(m['from_name']) else ''}!" aria-label="Приветствие">
 <textarea name="body" placeholder="Напиши ответ…" required></textarea>
 <div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Файлы</span><input type="file" name="files" multiple></label>
 <div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span><button class="btn">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form>"""
@@ -264,7 +273,7 @@ def letter_page(user, key, m, flash=None):
     return page(m["subject"], body_html)
 
 
-def compose_page(user, to="", subject="", body="", flash=None, cc="", draft_id=""):
+def compose_page(user, to="", subject="", body="", flash=None, cc="", draft_id="", greeting="Здравствуйте!", design=True):
     csrf = e(user["csrf"])
     title = "Черновик" if draft_id else "Новое письмо"
     html_ = f"""{header(user)}<main class="wrap">{flash_html(flash)}
@@ -276,12 +285,29 @@ def compose_page(user, to="", subject="", body="", flash=None, cc="", draft_id="
 <div class="field"><label>Кому</label><input name="to" value="{e(to)}" placeholder="name@example.com, ещё@адрес.ru" required {'' if to else 'autofocus'} autocomplete="email" spellcheck="false"></div>
 <div class="field"><label>Копия</label><input name="cc" value="{e(cc)}" placeholder="необязательно" spellcheck="false"></div>
 <div class="field"><label>Тема</label><input name="subject" value="{e(subject)}" placeholder="О чём письмо" {'autofocus' if to and not subject else ''}></div>
+<div class="field"><label>Приветствие</label><input name="greeting" value="{e(greeting)}" placeholder="Здравствуйте, Ольга!"></div>
 <textarea name="body" placeholder="Текст письма…">{e(body)}</textarea>
 <div class="foot"><label class="btn ghost filebtn">{ic("clip", 16)}<span class="files-l">Прикрепить</span><input type="file" name="files" multiple></label>
-<div class="spacer"></div><span class="kbd hide-m">Ctrl ↵</span>
-<button class="btn ghost" name="action" value="draft" formnovalidate>{ic("file", 15)}<span class="hide-m">Сохранить черновик</span></button>
-<button class="btn" name="action" value="send">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form></main>"""
+<label class="switch-l" title="Письмо придёт в фирменном оформлении Squled Studios"><input type="checkbox" name="design" {'checked' if design else ''}><i></i><span class="hide-m">Фирменный дизайн</span></label>
+<button type="button" class="btn ghost" id="pv" title="Как увидит получатель">{ic("eye", 15)}<span class="hide-m">Предпросмотр</span></button>
+<div class="spacer"></div>
+<button class="btn ghost" name="action" value="draft" formnovalidate>{ic("file", 15)}<span class="hide-m">В черновики</span></button>
+<button class="btn" name="action" value="send" title="Ctrl + Enter">Отправить {ic("send", 15, "#fff", 1.9)}</button></div></form></main>
+<dialog class="dlg pv" id="pvd"><div class="dlg-h"><h2>Так увидит получатель</h2><button type="button" class="ib sm" data-close title="Закрыть">{ic("x", 16)}</button></div>
+<iframe id="pvf" sandbox="" referrerpolicy="no-referrer"></iframe></dialog>
+<script>{PREVIEW_JS}</script>"""
     return page(title, html_)
+
+
+PREVIEW_JS = r"""
+(function(){var d=document.getElementById('pvd'),f=document.querySelector('form.compose');
+d.querySelector('[data-close]').onclick=function(){d.close()};d.addEventListener('click',function(ev){if(ev.target===d)d.close()});
+document.getElementById('pv').onclick=function(){var fd=new URLSearchParams();['csrf','greeting','body','subject'].forEach(function(k){fd.append(k,f.elements[k].value)});
+ fetch('/preview',{method:'POST',body:fd,credentials:'same-origin'}).then(function(r){return r.text()}).then(function(h){
+  if(!f.elements.design.checked){h='<pre style="font:14px/1.6 sans-serif;white-space:pre-wrap;padding:24px">'+(f.elements.greeting.value+'\n\n'+f.elements.body.value).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c]})+'</pre>'}
+  document.getElementById('pvf').srcdoc=h;d.showModal()})};
+})();
+"""
 
 
 def admin_page(user, users, domain, configured, flash=None, suggested_pw="", stats=None, ustats=None):
